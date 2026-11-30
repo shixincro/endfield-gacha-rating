@@ -8,6 +8,8 @@
 
 Endfield Gacha 的 `userData/gachaData/<账号键>.json` 本机记录和 WebDAV 同步目录下 `accounts/<账号键>.json` 单账号备份都可通过首页或「本机历史记录 → 导入 TXT / JSON」读取。角色记录按行内池 ID 整理。重构、辉光庆典、基础和启程角色池作为辅助记录保留。`isFree: true` 的角色加急单列，`kind` 以 `gift` 开头的赠品单列，两者均不计入主池抽数。 [上游本机记录](https://github.com/bhaoo/endfield-gacha/blob/master/src-tauri/src/lib.rs#L631-L699) · [上游 WebDAV 结构](https://github.com/bhaoo/endfield-gacha/blob/master/src-tauri/src/webdav.rs#L101-L138)
 
+Kwer 的纯寻访 JSON、校验 JSON 和纯寻访 TXT 都属于按时间戳分组的批次格式。校验 JSON 中的账号、渠道和原始序号会随记录导入。如需核验导出签名，可使用原站的校验指南。角色条目省略加急标记时，原始条目会保留，相关卡池的主池抽数和出货位置留待核对。 [Kwer 寻访记录分析](https://endgacha.kwer.top/) · [原站校验指南](https://endgacha.kwer.top/rsaVerify)
+
 原始条目、截图证据和人工修正分别保留。导入器按来源格式解释稀有度、加急和赠品。位置、角色身份和前后水位冲突时，应用会要求核对。手动补充记录可更新相连卡池的派生水位，截图中的「已垫」只是原记录推算值。
 
 池起点和主抽位置明确、且此前无未解释缺口时，如果固定奖励节点恰好缺一条序号，且没有对应奖励条目，会标记为可能漏导的奖励。角色池第 60 抽是下期赠券，240 的整数倍是信物。武器池从第 100 抽起每 80 抽交替发放武库箱与专武直赠。此推断单独记录，原抽数、随机出货、配额和已有奖励保持各自口径。其他缺口需要核对。 [文件导入器](../tools/gacha_rating_app/record_import.py) · [账本校验](../tools/gacha_rating_app/importer.py)

@@ -12,12 +12,14 @@ import copy
 import hashlib
 import json
 from pathlib import PurePath
+import re
 import time
 import uuid
 
 from importer import BANNERS, CHAR_AXES, WEAPON_AXES, RECOGNITION_VERSION, build_ledger
 
 MAX_ROWS = 100000
+BATCH_TXT_ENTRY = re.compile(r'(.*?)-([2-5])-([01])(?:-([01]))?')
 WEAPON_UPS = {
     '熔铸申领': '熔铸火焰', '迅行申领': '使命必达', '疾行申领': '使命必达',
     '飘行申领': '使命必达', '染赤申领': '镀红祝福',
@@ -103,13 +105,14 @@ def _problem(code, message, axes=(), severity='warning', **extra):
     return {'code': code, 'message': message, 'severity': severity, 'axes': list(axes), **extra}
 
 
-def _base_row(kind, banner, name, rarity, rush, source, **extra):
+def _base_row(kind, banner, name, rarity, rush, source, *, allow_unknown_rush=False, **extra):
     if kind not in ('character', 'weapon') or not isinstance(banner, str) or not banner.strip():
         raise ValueError('记录缺少卡池名称或类别。')
     if rarity is not None:
         rarity = _integer(rarity, '稀有度')
+    rush_flag = None if rush is None and allow_unknown_rush else _boolean(rush, '加急标记')
     return {'kind': kind, 'banner': banner.strip(), 'name': _name(name), 'rarity': rarity,
-            'isRush': _boolean(rush, '加急标记'), 'sourceRow': copy.deepcopy(source), **extra}
+            'isRush': rush_flag, 'sourceRow': copy.deepcopy(source), **extra}
 
 
 def _parse_batch(data):
@@ -124,7 +127,6 @@ def _parse_batch(data):
             raise ValueError('批次没有有效抽取条目。')
         banner = batch['p']
         kind = 'weapon' if batch.get('ci') == '__weapon' or str(banner).endswith('申领') else 'character'
-        expected = 3 if kind == 'weapon' else 4
         sequence = _integer(batch['seq'], '批次末序号', 1) if batch.get('seq') is not None else None
         if sequence is not None and sequence < len(entries):
             raise ValueError('批次末序号小于批次条目数。')
@@ -132,13 +134,18 @@ def _parse_batch(data):
         definitions.setdefault(pid, {'name': banner, 'kind': kind, 'id':pid,
                                      'sourcePoolType':batch.get('ci')})
         for index, entry in enumerate(entries):
-            if not isinstance(entry, list) or len(entry) != expected:
-                raise ValueError(f'{banner}的批次条目应有{expected}列。')
+            if not isinstance(entry, list) or len(entry) not in (3, 4):
+                raise ValueError(f'{banner}的批次条目应有3或4列。')
             rarity = _integer(entry[1], '源稀有度')
             if rarity not in (2, 3, 4, 5):
                 raise ValueError('此批次格式的源稀有度应为 2—5。')
-            rows.append(_base_row(kind, banner, entry[0], rarity + 1, entry[3] if kind == 'character' else False,
-                entry, poolId=pid, sourceId=f'batch:{stamp}:{index+1}', timestamp=str(stamp),
+            rush = entry[3] if len(entry) == 4 else None
+            if kind == 'weapon':
+                if rush is not None and _boolean(rush, '加急标记'):
+                    raise ValueError(f'{banner}的武器记录不能标为角色加急。')
+                rush = False
+            rows.append(_base_row(kind, banner, entry[0], rarity + 1, rush, entry,
+                allow_unknown_rush=True, poolId=pid, sourceId=f'batch:{stamp}:{index+1}', timestamp=str(stamp),
                 sequence=sequence-len(entries)+index+1 if sequence is not None else None,
                 batchId=str(stamp), isNew=_boolean(entry[2], 'New标记')))
     info = data.get('info', {}) if wrapped else {}
@@ -166,14 +173,14 @@ def _parse_txt(text):
             raise
         if stamp in batches:
             raise ValueError(f'TXT 第{number}行时间戳重复，无法安全合并。')
-        weapon = banner.endswith('申领')
         entries = []
         for item in encoded.split('@'):
-            values = item.rsplit('-', 2 if weapon else 3)
-            if len(values) != (3 if weapon else 4):
-                raise ValueError(f'TXT 第{number}行条目列数不正确。')
-            entries.append([values[0], *[_integer(v, f'TXT第{number}行数值') for v in values[1:]]])
-        batches[stamp] = {'p': banner, 'c': entries}
+            match = BATCH_TXT_ENTRY.fullmatch(item.strip())
+            if not match:
+                raise ValueError(f'TXT 第{number}行的抽取条目格式不正确。')
+            name, *flags = match.groups()
+            entries.append([name, *(int(value) for value in flags if value is not None)])
+        batches[stamp] = {'p': banner.strip(), 'c': entries}
     rows, definitions, identity, _, _, partial = _parse_batch(batches)
     return rows, definitions, identity, 'timestamp-batch-txt', False, partial
 
@@ -406,6 +413,7 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
         known_beginning = bool(character_rows) and min(r['sequence'] for r in character_rows) == 1
     copies = Counter()
     profile_uncertain = False
+    unknown_rush_pools = set()
     confirmed_complete_pools = set(confirmed_complete_pools)
     for pid, group in groups.items():
         definition = definitions[pid]
@@ -435,6 +443,9 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
         # as missing draw(s). Larger gaps invalidate the assumed pool opening.
         if any(g['through']-g['from']+1 > 1 for g in pool_gaps):
             complete_pool = banner in confirmed_complete_pools
+        missing_rush = sum(row['isRush'] is None for row in group)
+        if missing_rush:
+            complete_pool = False
         events, rush_events, rush_at, active, rewards, pending = [], [], [], [], [], []
         at = last = 0
         batch_sizes = Counter(r.get('batchId') for r in group)
@@ -442,6 +453,10 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
         local_issues = []
         for row in group:
             row['mainBefore'] = at
+            if row['isRush'] is None:
+                row['classification'] = 'pending'
+                pending.append(row)
+                continue
             batch = row.get('batchId')
             batch_seen[batch] += 1
             extra = bool(batch and batch_sizes[batch] == 11 and batch_seen[batch] == 11)
@@ -451,15 +466,16 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
                 reward = 'next-banner-ticket'
             elif row.get('explicitReward'):
                 reward = 'explicit-gift'
-            elif not row.get('explicitDraw') and kind == 'character' and not row['isRush'] and at == 60 and rarity == 3 and name in ('', '未知', '未知角色', '寻访情报书'):
-                reward = 'next-banner-ticket'
-            elif not row.get('explicitDraw') and extra and not row['isRush']:
-                if kind == 'character' and at > 0 and at % 240 == 0 and name in ('', up):
-                    reward = 'character-token'
-                elif kind == 'weapon' and at >= 180 and (at-180) % 160 == 0 and name in ('', up):
-                    reward = 'signature-gift'
-                elif kind == 'weapon' and at >= 100 and (at-100) % 160 == 0 and name.startswith('补充武库箱'):
-                    reward = 'weapon-supply-box'
+            elif not missing_rush and not row.get('explicitDraw') and not row['isRush']:
+                if kind == 'character' and at == 60 and rarity == 3 and name in ('', '未知', '未知角色', '寻访情报书'):
+                    reward = 'next-banner-ticket'
+                elif extra:
+                    if kind == 'character' and at > 0 and at % 240 == 0 and name in ('', up):
+                        reward = 'character-token'
+                    elif kind == 'weapon' and at >= 180 and (at-180) % 160 == 0 and name in ('', up):
+                        reward = 'signature-gift'
+                    elif kind == 'weapon' and at >= 100 and (at-100) % 160 == 0 and name.startswith('补充武库箱'):
+                        reward = 'weapon-supply-box'
             if reward:
                 row['classification'] = reward
                 actual_name = up if not name and reward in ('character-token','signature-gift') else name
@@ -502,9 +518,11 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
         counts = Counter(r['rarity'] for r in active)
         item = {'banner':banner,'poolId':pid,'kind':kind,'sourceRows':len(group),'main':at,'rush':len(rush_at),
                 'six':counts[6],'five':counts[5],'rewards':rewards,'pendingRows':pending,'openingConfirmed':complete_pool}
+        if missing_rush:
+            item.update(main=None, rush=None, six=None, five=None)
         if scope == 'regular-character':
             rush_used = len(rush_at)==10 and len(set(rush_at))==1
-            if rush_at and not rush_used:
+            if rush_at and not rush_used and not missing_rush:
                 message = f'{banner}加急记录不是同一位置的完整10抽，需核对加急使用情况与配额。'
                 warnings.append(message)
                 local_issues.append(_problem('structured_partial_rush',message,CHAR_AXES,'error'))
@@ -513,13 +531,22 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
             if at >= 240 and not complete_pool and len(tokens) < at//240:
                 warnings.append(f'{banner}未证明从第1抽开始，未补计源文件缺少的信物；请核对池起点与信物。')
             quota = sum({4:20,5:200,6:2000}[r['rarity']] for r in active)
-            pools.append({'banner':banner,'total':at,'tail':at-last,'tail_known':True,'quota':quota,
+            pool = {'banner':banner,'total':at,'tail':at-last,'tail_known':True,'quota':quota,
                 'events':list(reversed(events)),'rush':list(reversed(rush_events)),
                 'rushUsed':rush_used if rush_at else False,'rushAt':rush_at[0] if rush_used else None,
                 'token_count':token_count,'issues':local_issues,
                 'header_raw':f'逐条记录：主池{at}抽，加急{len(rush_at)}抽，配额{quota}',
                 'evidence':{'sourceKind':format_id,'sourcePoolId':pid,'sourceRewards':rewards,
-                            'openingConfirmed':complete_pool,'pendingRows':pending}})
+                            'openingConfirmed':complete_pool,'pendingRows':pending}}
+            if missing_rush:
+                message = f'{banner}有{missing_rush}条抽取记录缺少加急标记，主池抽数、出货位置及角色评分待核对。'
+                warnings.append(message)
+                local_issues.append(_problem('structured_rush_flag_missing', message, CHAR_AXES, 'error'))
+                unknown_rush_pools.add(banner)
+                pool.update(total=None, tail=None, quota=None, rushUsed=None, rushAt=None,
+                            events=[], rush=[], token_count=0,
+                            header_raw=f'逐条记录：共{len(group)}条，主池和加急待核对')
+            pools.append(pool)
             item['scoreScope']='regular-character'
         elif kind == 'weapon' and (limited_weapon or counts[6]>0):
             weapon_issues.extend(local_issues)
@@ -737,7 +764,7 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
     ledger=build_ledger([doc])
     ledger['identity'].update(identity)
     character=ledger['character']
-    if not known_beginning or partial or unexpected_gaps:
+    if not known_beginning or partial or unexpected_gaps or unknown_rush_pools:
         character.update(initialPity=None,initialOwned=None,completeHistory=False,
                          historyEvidence='structured-opening-unproved')
     ordered=character['pools']
@@ -746,7 +773,7 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
             pool['initialPity']=0 if known_beginning and pool['index']==0 and not partial else None
         else:
             pool['initialPity']=ordered[i-1]['tail'] if pool['index']==ordered[i-1]['index']+1 else None
-        if pool['banner'] in uncertain_pools or pool['banner'] in reset_pools:
+        if pool['banner'] in uncertain_pools or pool['banner'] in reset_pools or pool['banner'] in unknown_rush_pools:
             pool['initialPity']=None
         if not pool['events']:
             pool['tail']=pool['initialPity']+pool['total'] if pool['initialPity'] is not None else None

@@ -139,6 +139,70 @@ class RecordImportTests(unittest.TestCase):
         self.assertFalse(session['ledger']['character']['completeHistory'])
         self.assertTrue(any('没有抽取序号' in w for w in session['importSummary']['warnings']))
 
+    def test_kwer_signed_json_preserves_account_and_accepts_weapon_fourth_column(self):
+        source = {'info': {'uid': 'synthetic-kwer-game-id', 'channel': 'bilibili',
+                           'export_app': 'endgacha', 'export_type': 'gacha', 'verify': 'synthetic-signature'},
+                  'data': {
+                      '1769048189.004': {'p': '熔火灼痕', 'pi': 'special', 'seq': '3',
+                                         'c': [['四星角色', 3, 0, 0], ['五星角色', 4, 0, 0], ['莱万汀', 5, 1, 0]]},
+                      '1769059719.34': {'p': '熔铸申领', 'pi': 'weponbox_1_0_1', 'ci': '__weapon',
+                                        'seq': '2', 'c': [['四星武器', 3, 0, 0], ['熔铸火焰', 5, 1, 0]]},
+                  }}
+        session = convert(source)
+        self.assertEqual(session['importMethod'], 'timestamp-batch-json')
+        self.assertEqual(session['ledger']['identity']['uid'], 'synthetic-kwer-game-id')
+        self.assertEqual(session['ledger']['identity']['server'], 'bilibili')
+        self.assertEqual(session['documents'][0]['sourceExport'], source)
+        self.assertEqual(session['ledger']['character']['pools'][0]['events'][0]['at'], 3)
+        self.assertEqual(session['ledger']['weapon']['KU'], 1)
+
+    def test_kwer_missing_character_rush_flag_preserves_raw_rows_and_weapon_scores(self):
+        text = '1769048189.004,熔火灼痕,四星-角色-3-1@莱万汀-5-1\n1769059719.34,熔铸申领,四星-武器-3-0-0@熔铸火焰-5-1'
+        batch = {'1769048189.004': {'p': '熔火灼痕', 'seq': '2',
+                                    'c': [['四星-角色', 3, 1], ['莱万汀', 5, 1, None]]},
+                 '1769059719.34': {'p': '熔铸申领', 'seq': '2',
+                                   'c': [['四星-武器', 3, 0, 0], ['熔铸火焰', 5, 1]]}}
+        for exported in (text, json.dumps(batch, ensure_ascii=False)):
+            session = import_record_text(exported, 'kwer-synthetic.txt')
+            document = session['documents'][0]
+            ledger = revalidate_current_ledger(session['documents'], session['ledger'])
+            pool = ledger['character']['pools'][0]
+            self.assertEqual((pool['total'], pool['rushUsed'], pool['tail'], pool['events']), (None, None, None, []))
+            self.assertEqual([(row['name'], row['isRush']) for row in document['sourceRows'][:2]],
+                             [('四星-角色', None), ('莱万汀', None)])
+            self.assertIn('structured_rush_flag_missing', [issue['code'] for issue in pool['issues']])
+            self.assertFalse(ledger['character']['completeHistory'])
+            self.assertEqual((ledger['weapon']['N'], ledger['weapon']['KU']), (2, 1))
+            scores = score_session_result(session['documents'], ledger, {'enabled': False})
+            self.assertIsNone(scores['axes']['characterSix']['score'])
+            self.assertIsNotNone(scores['axes']['signature']['score'])
+
+    def test_kwer_character_txt_keeps_explicit_rush_and_rejects_weapon_rush(self):
+        regular = '@'.join(['四星角色-3-0-0'] * 29 + ['莱万汀-5-1-0'])
+        rush = '@'.join(['四星角色-3-0-1'] * 9 + ['莱万汀-5-1-1'])
+        session = import_record_text(f'1,熔火灼痕,{regular}\n2,熔火灼痕,{rush}', 'kwer.txt')
+        pool = session['ledger']['character']['pools'][0]
+        self.assertEqual((pool['total'], pool['rushUsed'], pool['rushAt']), (30, True, 30))
+        with self.assertRaisesRegex(ValueError, '武器记录不能标为角色加急'):
+            import_record_text('3,熔铸申领,熔铸火焰-5-1-1', 'kwer.txt')
+
+    def test_batch_txt_preserves_unnamed_reward_and_weapon_record(self):
+        draws = '@'.join(['四星角色-3-0-0'] * 59 + ['莱万汀-5-1-0'])
+        text = f'1,熔火灼痕,{draws}\n2,熔火灼痕,-2-0-0\n3,熔铸申领,-5-1'
+        session = import_record_text(text, 'kwer.txt')
+        self.assertEqual(session['ledger']['character']['pools'][0]['total'], 60)
+        audit = session['documents'][0]['importAudit']
+        self.assertEqual(audit[0]['rewards'][0]['kind'], 'next-banner-ticket')
+        self.assertEqual(session['ledger']['weapon']['N'], 1)
+        self.assertIsNone(session['ledger']['weapon']['KU'])
+
+    def test_kwer_auxiliary_rows_missing_rush_show_unknown_counts(self):
+        session = import_record_text('1,熔火灼痕,莱万汀-5-1-0\n2,基础寻访,余烬-5-1', 'kwer.txt')
+        item, = session['documents'][0]['auxiliaryRecords']
+        self.assertEqual([item[key] for key in ('main', 'rush', 'six', 'five')], [None] * 4)
+        self.assertEqual(item['pendingRows'][0]['name'], '余烬')
+        self.assertEqual(session['ledger']['character']['pools'][0]['total'], 1)
+
     def test_official_batches_recognize_signature_weapons_across_banner_versions(self):
         pools = [
             ('绘涂申领', '艺术暴君'), ('点绘申领', '艺术暴君'),
