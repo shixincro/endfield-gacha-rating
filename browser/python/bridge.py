@@ -239,6 +239,8 @@ def dispatch(request):
         return import_record(data)
     if op == 'from_documents':
         return from_documents(data)
+    if op == 'advice':
+        return importlib.import_module('advice').advise(data)
     if op == 'analysis':
         session = _session(data.get('session'))
         name = next((document.get('file') for document in session.get('documents', [])

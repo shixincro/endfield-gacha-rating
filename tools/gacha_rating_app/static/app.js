@@ -12,6 +12,7 @@ const deletedRecordIds=new Set();
 let hypothesis=null,hypothesisEpoch=0;
 let planningSettingRequest=null,planningDetailPoolId=null,planningSettingError=null;
 let scoringScenarioRequest=null;
+let adviceState=null,adviceRequest=0;
 let resultCaptureBusy=false;
 const resultNicknameKey='endfield.resultNickname';
 let resultNickname='';
@@ -220,6 +221,7 @@ function markStale(message='记录已修改，等待重算…'){
   $('planningHighlights').replaceChildren(el('p',message,'muted'));$('planning').replaceChildren(el('p',message,'muted'));
   if(session?.scoringScenario?.enabled===true&&latestSavedPool())$('planningHighlights').append(button('查看末池详情',openLatestPlanningDetail));
   $('planningBreakdown').hidden=true;$('planningTopPools').replaceChildren();
+  adviceRequest++;$('adviceResult').replaceChildren(el('p',message,'muted'));
   updateResultExport();$('save').disabled=true;
   renderScoringScenario();
 }
@@ -1227,11 +1229,186 @@ function renderResults(){
   const title=ui.luckTitle(r.axes),heading=$('luckTitle');
   heading.textContent=title.name;heading.hidden=false;
   heading.style.color=luckColor(title.complete?(title.highCount>title.lowCount?90:title.lowCount>title.highCount?10:50):null);
-  drawRadar(r.axes);renderPlanningHighlights(r.planning);renderPlanning(r.planning);renderScoringScenario();
+  drawRadar(r.axes);renderPlanningHighlights(r.planning);renderPlanning(r.planning);renderScoringScenario();renderAdviceForm();
   const correction=r.interruptionCorrection,notice=$('interruptionNotice');notice.hidden=!correction?.enabled;
   notice.textContent=correction?.enabled?'中断修正已启用 · 排除：'+(correction.excludedBanners||[]).join('、'):'';
   updateResultExport();
 }
+function adviceDefaults(){
+  const lastPool=pools=>[...(pools||[])].sort((a,b)=>(a.index??-1)-(b.index??-1)).at(-1);
+  const planningRow=lastPool(session?.result?.planning?.pools);
+  let pity=planningRow?.actual?.pity,free=planningRow?.actual?.nextFree;
+  if(!Number.isInteger(pity)||![0,10,20].includes(free)){
+    const previous=lastPool(effectiveCharacter(session?.ledger?.character)?.pools);
+    if(!Number.isInteger(pity)&&Number.isInteger(previous?.tail)&&previous.tail>=0&&previous.tail<=79)pity=previous.tail;
+    if(![0,10,20].includes(free)&&Number.isInteger(previous?.total))free=previous.total>=60?20:10;
+  }
+  return {pity:Number.isInteger(pity)?Math.min(Math.max(pity,0),79):0,free:[0,10,20].includes(free)?free:10};
+}
+function resetAdviceForm(){
+  const defaults=adviceDefaults();
+  adviceState={sessionId:session?.id||null,pity:defaults.pity,free:defaults.free,budget:60,goal:'want',
+    goalType:'single',nextGoal:'optional',nextFree:null,
+    touched:{pity:false,free:false},result:null};
+}
+function renderAdviceFields(){
+  if(!adviceState)return;
+  const goalType=adviceState.goalType||'single';
+  $('adviceGoalField').hidden=goalType!=='single';
+  $('adviceNextGoalField').hidden=goalType==='guarantee';
+  const nextGoal=adviceState.nextGoal||$('adviceNextGoal').value;
+  $('adviceNextFreeField').hidden=!(goalType==='probability'||(goalType==='single'&&nextGoal==='must'));
+  const hint=$('adviceGoalTypeHint');
+  hint.hidden=goalType==='single';
+  if(goalType==='guarantee')hint.textContent='保底型只判断预算是否覆盖 120 抽保底；不足时直接判定做不到，不给概率。';
+  else if(goalType==='probability')hint.textContent='概率型在有限预算内最大化拿到任意 UP 的概率：比较本期与下下池的边际收益来分配预算，下下池意愿只作为权重，不再硬性预留；下下池预计免费抽可单独填写。';
+}
+function renderAdviceForm(){
+  if(!session)return;
+  if(!adviceState||adviceState.sessionId!==session.id)resetAdviceForm();
+  else{
+    const defaults=adviceDefaults();
+    if(!adviceState.touched.pity)adviceState.pity=defaults.pity;
+    if(!adviceState.touched.free)adviceState.free=defaults.free;
+  }
+  adviceState.result=null;adviceRequest++;
+  $('adviceGoalType').value=adviceState.goalType;
+  $('adviceGoal').value=adviceState.goal;
+  $('advicePity').value=String(adviceState.pity);$('adviceFree').value=String(adviceState.free);
+  $('adviceBudget').value=String(adviceState.budget);
+  $('adviceNextFree').value=adviceState.nextFree==null?'':String(adviceState.nextFree);
+  $('adviceNextGoal').value=adviceState.nextGoal;
+  renderAdviceFields();
+  $('adviceInputError').hidden=true;
+  $('adviceResult').replaceChildren(el('p','回答上面的选项后点击「获取抽取建议」。','muted'));
+}
+function adviceStat(label,value,note){
+  const card=el('div',undefined,'advice-stat');
+  card.append(el('span',label,'advice-stat-label'),el('strong',value,'advice-stat-value'));
+  if(note)card.append(el('small',note,'advice-stat-note'));
+  return card;
+}
+function renderAdviceResult(){
+  const result=adviceState?.result,box=$('adviceResult');
+  if(!result){box.replaceChildren();return;}
+  const action=result.action||{},nodes=[];
+  const verdict=el('div',undefined,'advice-verdict advice-'+(action.tone||'neutral'));
+  verdict.append(el('strong',action.headline||'抽取建议','advice-headline'),el('p',action.detail||'','advice-detail'));
+  nodes.push(verdict);
+  if(result.feasible===false){
+    const info=result.guarantee||{},stats=el('div',undefined,'advice-stats');
+    stats.append(
+      adviceStat('保底位置','第 '+info.at+' 抽','强制保底'),
+      adviceStat('当前可用',info.available+' 抽','免费加自费'),
+      adviceStat('缺口',info.shortfall+' 抽','补足后才成立'));
+    nodes.push(stats);
+  }else if(result.goalType==='guarantee'){
+    const info=result.guarantee||{},expectation=result.expectation||{},stats=el('div',undefined,'advice-stats');
+    stats.append(
+      adviceStat('保底位置','第 '+info.at+' 抽','100% 必得'),
+      adviceStat('期望自费',Number.isFinite(expectation.paid)?expectation.paid.toFixed(2)+' 抽':'—',''),
+      adviceStat('中位停点',Number.isFinite(expectation.median)?'第 '+expectation.median+' 抽':'—',''));
+    if(result.rush)stats.append(adviceStat('加急',
+      result.rush.applied?'已计入':'未生效',''));
+    nodes.push(stats);
+  }else if(result.goalType==='probability'){
+    const odds=result.odds||{},alloc=result.allocation||{},stats=el('div',undefined,'advice-stats');
+    const pct=value=>Number.isFinite(value)?(value*100).toFixed(1)+'%':'—';
+    stats.append(
+      adviceStat('本期投入',(alloc.nextPaid??0)+' 抽','命中率 '+pct(odds.withinBudget)),
+      adviceStat('留给下下池',(alloc.nextNextPaid??0)+' 抽','权重 '+alloc.weight),
+      adviceStat('下下池估算',pct(odds.nextNext),'零水位估算'),
+      adviceStat('任意 UP 概率',pct(odds.anyUp),'两池至少出一个'));
+    nodes.push(stats);
+    if(alloc.nextNextAssumption)nodes.push(el('p',alloc.nextNextAssumption,'muted small'));
+  }else{
+    const odds=result.odds||{},expectation=result.expectation||{},budget=result.budget||{},stats=el('div',undefined,'advice-stats');
+    stats.append(
+      adviceStat('预算命中率',Number.isFinite(odds.withinBudget)?(odds.withinBudget*100).toFixed(1)+'%':'—',
+        Number.isFinite(budget.total)?'可抽到第 '+budget.total+' 抽':'预算不足'),
+      adviceStat('期望自费',Number.isFinite(expectation.paid)?expectation.paid.toFixed(2)+' 抽':'—',
+        Number.isFinite(expectation.draws)?'平均第 '+expectation.draws.toFixed(1)+' 抽出 UP':''),
+      adviceStat('中位停点',Number.isFinite(expectation.median)?'第 '+expectation.median+' 抽':'—',
+        Number.isFinite(expectation.p80)?'80% 情况第 '+expectation.p80+' 抽内':''),
+      adviceStat('本期保底',Number.isFinite(expectation.worstCase)?expectation.worstCase+' 抽':'120 抽','首 UP 保底上限'),
+      adviceStat('加急',result.rush?.applied?'已计入':'未生效',
+        result.rush?.applied?'第 30 抽的零成本十连':'总抽数不足 30 抽，未计入任何数字'));
+    if(result.reservation?.reservePaid>0)
+      stats.append(adviceStat('为下下池预留',result.reservation.reservePaid+' 抽',
+        '下期可用自费 '+result.reservation.usableBudget+' 抽'));
+    nodes.push(stats);
+  }
+  if(result.nextFree?.used&&result.nextFree.source==='default')
+    nodes.push(el('p',`下下池预计免费抽未填写，已按本期免费 ${result.nextFree.value} 抽计算。`,'muted small'));
+  if(action.reasons?.length){
+    const list=el('ul',undefined,'advice-reasons');
+    for(const text of action.reasons)list.append(el('li',text));
+    nodes.push(list);
+  }
+  if(action.stopRule){
+    const stop=el('p',undefined,'advice-stop');
+    stop.append(el('strong','建议停点：'),el('span',action.stopRule));nodes.push(stop);
+  }
+  if(result.warnings?.length){
+    const warnings=el('div',undefined,'advice-warnings');
+    for(const text of result.warnings)warnings.append(el('p',text,'warning'));
+    nodes.push(warnings);
+  }
+  box.replaceChildren(...nodes);
+}
+function readAdviceFields(){
+  adviceState.goal=$('adviceGoal').value;
+  adviceState.goalType=$('adviceGoalType').value;
+  adviceState.pity=Number($('advicePity').value);adviceState.free=Number($('adviceFree').value);
+  adviceState.budget=Number($('adviceBudget').value);
+  const nextFree=$('adviceNextFree').value.trim();
+  adviceState.nextFree=nextFree===''?null:Number(nextFree);
+  adviceState.nextGoal=$('adviceNextGoal').value;
+}
+async function submitAdvice(){
+  if(!session||!adviceState)return;
+  readAdviceFields();
+  const budget=adviceState.budget;
+  if(!Number.isInteger(budget)||budget<0||budget>10000){
+    $('adviceInputError').textContent='可投入自费抽数须为0–10000的整数。';
+    $('adviceInputError').hidden=false;return;
+  }
+  if(!Number.isInteger(adviceState.pity)||adviceState.pity<0||adviceState.pity>79){
+    $('adviceInputError').textContent='当前水位须为0–79的整数。';
+    $('adviceInputError').hidden=false;return;
+  }
+  if(adviceState.nextFree!==null&&(!Number.isInteger(adviceState.nextFree)
+    ||adviceState.nextFree<0||adviceState.nextFree>20)){
+    $('adviceInputError').textContent='下下池预计免费抽须为0–20的整数，或留空沿用本期免费抽。';
+    $('adviceInputError').hidden=false;return;
+  }
+  const payload={bannerType:'new-limited',goal:adviceState.goal,goalType:adviceState.goalType,
+    pity:adviceState.pity,free:adviceState.free,budget,nextFree:adviceState.nextFree,
+    nextGoal:adviceState.nextGoal};
+  $('adviceInputError').hidden=true;
+  const request=++adviceRequest;
+  $('adviceResult').replaceChildren(el('p','正在计算抽取建议…','muted'));
+  try{
+    const value=await api('/api/advice',payload);
+    if(request!==adviceRequest)return;
+    adviceState.result=value;renderAdviceResult();
+  }catch(e){
+    if(request!==adviceRequest)return;
+    $('adviceResult').replaceChildren();
+    $('adviceInputError').textContent=displayText(e.message);$('adviceInputError').hidden=false;
+  }
+}
+$('adviceSubmit').onclick=submitAdvice;
+
+for(const id of ['adviceGoalType','adviceGoal','advicePity','adviceFree',
+  'adviceBudget','adviceNextFree','adviceNextGoal'])$(id).onchange=()=>{
+  if(!adviceState)return;
+  readAdviceFields();renderAdviceFields();
+  if(id==='advicePity')adviceState.touched.pity=true;
+  if(id==='adviceFree')adviceState.touched.free=true;
+  adviceRequest++;adviceState.result=null;
+  $('adviceResult').replaceChildren(el('p','选项已修改，点击「获取抽取建议」更新。','muted'));
+};
 const characterRadarAxes=['characterSix','up','limited','five'];
 const phaseNames={A:'120保底区',B:'无120保底区',C:'加急'};
 function axisPreviewRows(key,axis){

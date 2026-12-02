@@ -519,6 +519,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,delete_sessions(data.get('ids')))
             if path=='/api/records/import':
                 return self.send(200, import_text_record(data))
+            if path=='/api/advice':
+                from advice import advise
+                return self.send(200, advise(data))
             if path=='/api/analysis':
                 from review_html import render_review
                 if not isinstance(data,dict):
