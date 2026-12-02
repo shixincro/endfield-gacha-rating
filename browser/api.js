@@ -131,6 +131,12 @@ export class BrowserRatingAPI {
       const data={...clone(body),confirmedCompletePools:await this.confirmed(body?.text||'')};
       const session=await this.call('import_record',data);await this.store.save(session);return session;
     }
+    if(path==='/api/advice')return this.call('advice',clone(body));
+    if(path==='/api/analysis'){
+      const session=await this.original(body?.id);
+      if(!session)throw new Error('记录已删除或不存在，无法生成详细分析。');
+      return this.call('analysis',{session});
+    }
     if(path==='/api/restore'){
       const session=await this.call('restore',body);await this.store.save(session);return this.hydrate(session);
     }

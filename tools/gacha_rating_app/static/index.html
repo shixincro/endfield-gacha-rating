@@ -52,6 +52,7 @@
 <div class="section-head record-meta"><h2 id="recordTitle">识别结果</h2>
   <div class="actions">
     <button id="openResults" type="button" aria-haspopup="dialog" aria-controls="resultsDialog">限定池识别结果</button>
+    <button id="detailedAnalysis" type="button" title="根据当前账本生成详细分析页">详细分析</button>
     <button id="weaponConfigured" class="weapon-config-button" type="button" aria-haspopup="dialog" aria-controls="resultsDialog" aria-pressed="false" disabled>武器修正</button>
     <button id="manualSupplement" type="button" aria-haspopup="dialog" aria-controls="manualSupplementDialog" disabled>手动补充记录</button>
     <button id="setResultNickname" type="button" aria-haspopup="dialog" aria-controls="resultNicknameDialog" disabled>设置昵称</button>
@@ -80,6 +81,29 @@
     <div id="radar" hidden></div>
   </section>
 </div>
+<section class="panel advice-panel" id="advicePanel" aria-labelledby="adviceTitle">
+  <div class="section-head result-panel-heading">
+    <h2 id="adviceTitle">下一个卡池抽取建议</h2>
+    <p class="muted small">按账本末池水位与下期免费额度预填，可直接修改。</p>
+  </div>
+  <div id="adviceInputs" class="advice-inputs">
+    <label class="field"><span>目标类型</span><select id="adviceGoalType"><option value="single" selected>单池评估</option><option value="guarantee">保底型（120 内必得）</option><option value="probability">概率型（任意 UP）</option></select></label>
+    <label class="field" id="adviceGoalField"><span>目标强度</span><select id="adviceGoal"><option value="must">必须拿到</option><option value="want" selected>想要，但能接受抽不到</option><option value="optional">可有可无</option></select></label>
+    <label class="field"><span>可投入自费抽</span><input id="adviceBudget" type="number" min="0" max="10000" step="1" inputmode="numeric"></label>
+    <label class="field" id="advicePityField"><span>当前水位</span><input id="advicePity" type="number" min="0" max="79" step="1" inputmode="numeric"></label>
+    <label class="field" id="adviceFreeField"><span>本期免费抽</span><select id="adviceFree"><option value="10">10 抽</option><option value="20">20 抽</option><option value="0">0 抽</option></select></label>
+    <label class="field" id="adviceNextGoalField"><span>下下个卡池</span><select id="adviceNextGoal"><option value="optional" selected>可有可无</option><option value="must">必须拿到</option><option value="want">想要，但能接受抽不到</option><option value="skip">不打算抽</option></select></label>
+    <label class="field" id="adviceNextFreeField" hidden><span>下下池预计免费抽</span><input id="adviceNextFree" type="number" min="0" max="20" step="1" inputmode="numeric" placeholder="默认沿用本期"></label>
+  </div>
+  <p id="adviceRushHint" class="advice-hint">加急由总抽数自动判断：免费加可用预算达到 30 抽时自动生效；不足 30 抽时不计入任何概率与停点。</p>
+  <p id="adviceGoalTypeHint" class="advice-hint" hidden></p>
+  <div class="advice-actions">
+    <button id="adviceSubmit" class="primary" type="button">获取抽取建议</button>
+    <span class="muted small">常规池按水位递推、120 首 UP 保底与免费抽优先计算。</span>
+  </div>
+  <p id="adviceInputError" class="dialog-error" role="alert" hidden></p>
+  <div id="adviceResult" class="advice-result" aria-live="polite"></div>
+</section>
 <dialog id="resultNicknameDialog" class="review-dialog result-nickname-dialog" aria-labelledby="resultNicknameTitle">
   <form id="resultNicknameForm">
     <div class="dialog-header"><h2 id="resultNicknameTitle">设置昵称</h2></div>

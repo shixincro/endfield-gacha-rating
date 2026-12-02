@@ -33,6 +33,11 @@ WORKER = ThreadPoolExecutor(max_workers=1)
 ENGINE = None
 MAX_BODY = 100*1024*1024
 MAX_DELETE_IDS = 1000
+DEFAULT_CSP = ("default-src 'self'; img-src 'self' blob: data:; style-src 'self'; "
+               "script-src 'self'; connect-src 'self'; object-src 'none'; "
+               "base-uri 'none'; frame-ancestors 'none'")
+ANALYSIS_CSP = ("default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
+                "base-uri 'none'; frame-ancestors 'none'")
 MAX_RECORD_TEXT = 8*1024*1024
 
 def save_json(path, data):
@@ -395,7 +400,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def send(self, status, body, content_type='application/json; charset=utf-8'):
+    def send(self, status, body, content_type='application/json; charset=utf-8', csp=DEFAULT_CSP):
         if not isinstance(body, bytes):
             body=json.dumps(body,ensure_ascii=False,allow_nan=False).encode('utf-8')
         self.send_response(status)
@@ -404,7 +409,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control','no-store')
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
-        self.send_header('Content-Security-Policy',"default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+        self.send_header('Content-Security-Policy',csp)
         self.end_headers()
         self.wfile.write(body)
 
@@ -420,6 +425,21 @@ class Handler(BaseHTTPRequestHandler):
                 from service import SCENARIO_VERSION
                 from history_interruption import VERSION as INTERRUPTION_VERSION
                 return self.send(200,{'token':TOKEN,'version':'gacha-rating-local-v1','localOnly':True,'planningVersion':PLANNING_VERSION,'characterVersion':CHARACTER_VERSION,'weaponVersion':WEAPON_VERSION,'recognitionVersion':RECOGNITION_VERSION,'scoringScenarioVersion':SCENARIO_VERSION,'interruptionVersion':INTERRUPTION_VERSION})
+            if path.startswith('/analysis/'):
+                from review_html import render_review
+                session_id=checked_id(path.rsplit('/',1)[-1])
+                with LOCK:
+                    try:
+                        saved=session_directory(session_id)/'session.json'
+                        _plain_path(saved)
+                        session=json.loads(saved.read_text(encoding='utf-8'))
+                    except FileNotFoundError:
+                        return self.send(404,{'error':'记录已删除或不存在，无法生成详细分析。'})
+                name=next((document.get('file') for document in session.get('documents',[])
+                           if isinstance(document,dict) and isinstance(document.get('file'),str)),
+                          '抽卡评分记录.json')
+                return self.send(200,render_review(session,name).encode('utf-8'),
+                                 'text/html; charset=utf-8',ANALYSIS_CSP)
             if path.startswith('/api/jobs/'):
                 job_id=checked_id(path.rsplit('/',1)[-1])
                 with LOCK:
@@ -499,6 +519,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,delete_sessions(data.get('ids')))
             if path=='/api/records/import':
                 return self.send(200, import_text_record(data))
+            if path=='/api/advice':
+                from advice import advise
+                return self.send(200, advise(data))
+            if path=='/api/analysis':
+                from review_html import render_review
+                if not isinstance(data,dict):
+                    raise ValueError('分析请求格式错误。')
+                with LOCK:
+                    try:
+                        saved=session_directory(checked_id(data.get('id')))/'session.json'
+                        _plain_path(saved)
+                        session=json.loads(saved.read_text(encoding='utf-8'))
+                    except FileNotFoundError:
+                        return self.send(404,{'error':'记录已删除或不存在，无法生成详细分析。'})
+                name=next((document.get('file') for document in session.get('documents',[])
+                           if isinstance(document,dict) and isinstance(document.get('file'),str)),
+                          '抽卡评分记录.json')
+                return self.send(200,{'html':render_review(session,name)})
             if path in ('/api/hypothesis/plan','/api/hypothesis/preview'):
                 from hypothesis import plan_hypothesis, preview_hypothesis
                 session=data.get('session') if isinstance(data,dict) else None

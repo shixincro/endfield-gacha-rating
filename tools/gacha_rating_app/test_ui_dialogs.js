@@ -522,7 +522,9 @@ async function main() {
   });
   await test('main page keeps planning left, luck right, and all editing inside results tabs', async () => {
     const h = await loaded();
-    assert.equal((html.match(/<section class="panel\b/g) || []).length, 2);
+    assert.equal((html.match(/<section class="panel\b/g) || []).length, 3);
+    assert(html.indexOf('radar-panel') < html.indexOf('id="advicePanel"'),
+      'next-banner advice sits below the two result panels');
     for (const id of ['confirm', 'reviewState', 'weaponReviewState', 'openCharacterReview', 'openWeaponReview', 'characterDialog', 'weaponDialog', 'infoDialog', 'openInfo', 'summaryPlaceholder']) {
       assert(!h.nodes[id], id + ' is no longer part of the UI');
     }
@@ -530,6 +532,10 @@ async function main() {
     assert(!html.includes('核对'), 'static UI must not contain removed verification prompts');
     assert(html.indexOf('planning-score-panel') < html.indexOf('radar-panel'));
     assert(html.indexOf('id="openResults"') < html.indexOf('id="save"'));
+    assert(html.indexOf('class="section-head record-meta"') < html.indexOf('id="detailedAnalysis"'),
+      'detailed analysis sits in the record action bar');
+    assert(html.indexOf('id="detailedAnalysis"') > html.indexOf('id="openResults"'),
+      'detailed analysis follows the primary record action');
     assert(!h.nodes.weaponDock);assert.equal(h.nodes.weaponConfigured.tagName,'BUTTON'); assert(h.nodes.luckTitle);
     const order=['openResults','weaponConfigured','manualSupplement','setResultNickname','exportRadar','downloadResultImage','save'].map(id=>html.indexOf('id="'+id+'"'));
     assert.deepEqual(order,[...order].sort((a,b)=>a-b));assert(order[0]>=0);assert(!html.includes('<footer>'));
@@ -2976,6 +2982,85 @@ async function main() {
     assert.equal(h.state().scoringScenario.enabled,true);
     h.nodes.openResults.click();toggleInterruption(h,11);h.nodes.resultsApply.click();
     assert.equal(h.state().scoringScenario.enabled,true);assert.equal(h.state().scoringScenario.poolId,'p2');
+  });
+  await test('next-banner advice pre-fills the ledger water and keeps reruns separate',async()=>{
+    const h=harness();await tick();h.ctx.loadSession(record('advice'));await tick();
+    assert.equal(h.pending.length,0,'loading a record must not request advice before the user asks');
+    assert.equal(h.nodes.advicePity.value,'10');assert.equal(h.nodes.adviceFree.value,'20');
+    h.replies.set('/api/advice',{version:'next-banner-advice-v3',banner:{type:'new-limited'},
+      odds:{withinBudget:.6,withinFree:.1},expectation:{draws:50,paid:40,median:50,p80:90,p90:110,worstCase:120},
+      budget:{paid:60,total:80,requestedPaid:60,shortfallPaid:0,shortfallToP80:10},
+      reservation:{nextGoal:'optional',reservePaid:0,usableBudget:60,applied:false},
+      action:{code:'conditional',tone:'caution',headline:'建议先抽到预算上限，没出就停',detail:'预算内命中率约 60.0%。',
+        stopRule:'抽到当期 UP 即停。',reasons:['平均第 50.0 抽出 UP。']},warnings:['预算不足提醒'],
+      rush:{auto:true,applied:true,at:30}});
+    h.nodes.adviceSubmit.click();await tick();await tick();
+    const body=h.pending.length?null:h.requests.find(r=>r.url==='/api/advice').body;
+    assert.deepEqual(body,{bannerType:'new-limited',goal:'want',goalType:'single',pity:10,free:20,
+      budget:60,nextFree:null,nextGoal:'optional'});
+    assert(h.nodes.adviceResult.textContent.includes('建议先抽到预算上限'));
+    assert(h.nodes.adviceResult.textContent.includes('预算不足提醒'));
+    assert(h.nodes.adviceResult.textContent.includes('已计入'));
+    h.nodes.adviceGoalType.value='guarantee';h.nodes.adviceGoalType.onchange();
+    h.replies.set('/api/advice',{version:'next-banner-advice-v4',goalType:'guarantee',
+      feasible:false,banner:{type:'new-limited'},
+      guarantee:{at:120,available:110,shortfall:10},
+      action:{code:'infeasible',tone:'hold',headline:'预算不足，保底做不到',
+        detail:'保底需要抽到第 120 抽。',stopRule:'补足预算或改用概率目标。',reasons:[]},warnings:[]});
+    h.nodes.adviceSubmit.click();await tick();await tick();
+    const guaranteeBody=h.requests.filter(r=>r.url==='/api/advice').at(-1).body;
+    assert.equal(guaranteeBody.goalType,'guarantee');
+    assert(h.nodes.adviceResult.textContent.includes('保底做不到'));
+    assert(h.nodes.adviceResult.textContent.includes('缺口'));
+    h.nodes.adviceGoalType.value='probability';h.nodes.adviceGoalType.onchange();
+    h.replies.set('/api/advice',{version:'next-banner-advice-v4',goalType:'probability',
+      feasible:true,banner:{type:'new-limited'},
+      odds:{withinBudget:.4,nextNext:.5,anyUp:.7},
+      allocation:{budget:60,nextPaid:25,nextNextPaid:35,nextGoal:'want',weight:.75,
+        nextNextAssumption:'下下池按零水位估算'},
+      nextFree:{value:20,source:'default',used:true},
+      expectation:{draws:50,paid:40,median:50,p80:90,p90:110,worstCase:120},
+      action:{code:'allocate',tone:'caution',headline:'建议本期投入 25 抽，其余 35 抽留给下下池',
+        detail:'按边际收益分配。',stopRule:'达到 25 抽仍未出就停手。',reasons:[]},warnings:[]});
+    h.nodes.adviceSubmit.click();await tick();await tick();
+    const probabilityBody=h.requests.filter(r=>r.url==='/api/advice').at(-1).body;
+    assert.equal(probabilityBody.goalType,'probability');
+    assert(h.nodes.adviceResult.textContent.includes('任意 UP 概率'));
+    assert(h.nodes.adviceResult.textContent.includes('留给下下池'));
+    assert(h.nodes.adviceResult.textContent.includes('未填写，已按本期免费 20 抽计算'));
+  });
+  await test('next-banner advice drops the rush switch and submits next-free draws',async()=>{
+    const h=harness();await tick();h.ctx.loadSession(record('advice-free'));await tick();
+    assert.equal(h.nodes.adviceRush,undefined,'the rush checkbox is gone');
+    assert.equal(h.nodes.adviceNextFreeField.hidden,true);
+    h.nodes.adviceNextGoal.value='must';h.nodes.adviceNextGoal.onchange();
+    assert.equal(h.nodes.adviceNextFreeField.hidden,false);
+    h.nodes.adviceNextFree.value='20';h.nodes.adviceNextFree.onchange();
+    h.nodes.adviceSubmit.click();await tick();
+    const body=h.pending.at(-1).body;
+    assert.equal(body.nextFree,20);
+    assert.equal('rush' in body,false);
+    h.nodes.adviceGoalType.value='probability';h.nodes.adviceGoalType.onchange();
+    assert.equal(h.nodes.adviceNextFreeField.hidden,false);
+    h.nodes.adviceNextFree.value='21';h.nodes.adviceSubmit.click();
+    assert(h.nodes.adviceInputError.textContent.includes('0–20'));
+  });
+  await test('detailed analysis opens the standalone styled page URL',async()=>{
+    const h=harness();await tick();h.ctx.loadSession(record('analysis'));await tick();
+    const opened=[];
+    h.ctx.window.open=url=>{opened.push(url);return {document:{write(){},open(){},close(){}}};};
+    h.nodes.detailedAnalysis.click();
+    assert.deepEqual(opened,['/analysis/analysis']);
+  });
+  await test('static build renders analysis through the browser bridge',async()=>{
+    const h=harness();await tick();h.ctx.loadSession(record('analysis'));await tick();
+    const writes=[],html='<!doctype html><style>body{background:#000}</style><p>分析</p>';
+    h.ctx.window.BrowserRating={api:async(path,body)=>{
+      assert.equal(path,'/api/analysis');assert.equal(body.id,'analysis');return {html};
+    }};
+    h.ctx.window.open=url=>{assert.equal(url,'about:blank');return {document:{write:v=>writes.push(v),open(){},close(){}}};};
+    h.nodes.detailedAnalysis.click();await tick();
+    assert(writes.includes(html),'the bridge HTML must be written into the new window');
   });
   console.log(`${results.length} full-source UI dialog and async regression cases passed`);
 }

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 APP = ROOT / 'tools' / 'gacha_rating_app'
 sys.path[:0] = [str(ROOT / 'browser' / 'python'), str(APP)]
 import bridge
+import advice
 import importer
 import record_import
 import service
@@ -81,6 +82,20 @@ class BrowserPythonBridgeTests(unittest.TestCase):
         self.assertTrue(config['localOnly'])
         self.assertEqual(config['recognitionVersion'], importer.RECOGNITION_VERSION)
         self.assertEqual(config['weaponVersion'], weapon_scoring.VERSION)
+
+    def test_advice_dispatches_through_the_shared_model(self):
+        payload = {'bannerType': 'new-limited', 'goal': 'must', 'pity': 40,
+                   'free': 20, 'budget': 80, 'nextFree': 15}
+        self.assertEqual(self.call('advice', **payload), advice.advise(payload))
+
+    def test_analysis_dispatches_through_the_shared_renderer(self):
+        import review_html
+        session = self.call('restore', session=self.demo)
+        name = next((document.get('file') for document in session.get('documents', [])
+                     if isinstance(document, dict) and isinstance(document.get('file'), str)),
+                    '抽卡评分记录.json')
+        self.assertEqual(self.call('analysis', session=session),
+                         {'html': review_html.render_review(session, name)})
 
     def test_demo_restore_matches_all_local_scores_and_loss_details(self):
         expected = source_score(self.demo)
