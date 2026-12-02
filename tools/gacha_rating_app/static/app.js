@@ -1911,3 +1911,22 @@ async function refreshHistory(){
   }catch(e){if(request===historyRequestId){$('historyDeleteFeedback').hidden=false;$('historyDeleteFeedback').textContent='读取历史失败：'+displayText(e.message);updateHistoryControls();}return false;}
 }
 (async()=>{try{const config=await api('/api/config');token=config.token;planningVersion=typeof config.planningVersion==='string'?config.planningVersion:'';characterVersion=typeof config.characterVersion==='string'?config.characterVersion:'';weaponVersion=typeof config.weaponVersion==='string'?config.weaponVersion:'';recognitionVersion=typeof config.recognitionVersion==='string'?config.recognitionVersion:'';scoringScenarioVersion=typeof config.scoringScenarioVersion==='string'?config.scoringScenarioVersion:'';interruptionVersion=typeof config.interruptionVersion==='string'?config.interruptionVersion:'';await refreshHistory();}catch(e){error((window.BrowserRating?'浏览器计算环境加载失败：':'本地服务未连接：')+e.message);}})();
+
+$('detailedAnalysis').onclick = async () => {
+  if (!session) { error('请先导入或从本机历史记录打开一条记录。'); return; }
+  if (window.BrowserRating) {
+    const win = typeof window.open === 'function' ? window.open('about:blank', '_blank') : null;
+    if (!win) { error('浏览器阻止了新窗口，请允许弹窗后重试。'); return; }
+    win.document.write('<!doctype html><meta charset="utf-8"><p style="font:14px sans-serif;padding:24px">正在生成详细分析…</p>');
+    try {
+      const value = await api('/api/analysis', { id: session.id });
+      win.document.open(); win.document.write(value.html); win.document.close();
+    } catch (e) {
+      win.close(); error(e.message);
+    }
+    return;
+  }
+  const win = typeof window.open === 'function'
+    ? window.open('/analysis/' + encodeURIComponent(session.id), '_blank') : null;
+  if (!win) error('浏览器阻止了新窗口，请允许弹窗后重试。');
+};

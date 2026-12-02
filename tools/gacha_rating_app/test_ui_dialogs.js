@@ -530,6 +530,10 @@ async function main() {
     assert(!html.includes('核对'), 'static UI must not contain removed verification prompts');
     assert(html.indexOf('planning-score-panel') < html.indexOf('radar-panel'));
     assert(html.indexOf('id="openResults"') < html.indexOf('id="save"'));
+    assert(html.indexOf('class="section-head record-meta"') < html.indexOf('id="detailedAnalysis"'),
+      'detailed analysis sits in the record action bar');
+    assert(html.indexOf('id="detailedAnalysis"') > html.indexOf('id="openResults"'),
+      'detailed analysis follows the primary record action');
     assert(!h.nodes.weaponDock);assert.equal(h.nodes.weaponConfigured.tagName,'BUTTON'); assert(h.nodes.luckTitle);
     const order=['openResults','weaponConfigured','manualSupplement','setResultNickname','exportRadar','downloadResultImage','save'].map(id=>html.indexOf('id="'+id+'"'));
     assert.deepEqual(order,[...order].sort((a,b)=>a-b));assert(order[0]>=0);assert(!html.includes('<footer>'));
@@ -2976,6 +2980,23 @@ async function main() {
     assert.equal(h.state().scoringScenario.enabled,true);
     h.nodes.openResults.click();toggleInterruption(h,11);h.nodes.resultsApply.click();
     assert.equal(h.state().scoringScenario.enabled,true);assert.equal(h.state().scoringScenario.poolId,'p2');
+  });
+  await test('detailed analysis opens the standalone styled page URL',async()=>{
+    const h=harness();await tick();h.ctx.loadSession(record('analysis'));await tick();
+    const opened=[];
+    h.ctx.window.open=url=>{opened.push(url);return {document:{write(){},open(){},close(){}}};};
+    h.nodes.detailedAnalysis.click();
+    assert.deepEqual(opened,['/analysis/analysis']);
+  });
+  await test('static build renders analysis through the browser bridge',async()=>{
+    const h=harness();await tick();h.ctx.loadSession(record('analysis'));await tick();
+    const writes=[],html='<!doctype html><style>body{background:#000}</style><p>分析</p>';
+    h.ctx.window.BrowserRating={api:async(path,body)=>{
+      assert.equal(path,'/api/analysis');assert.equal(body.id,'analysis');return {html};
+    }};
+    h.ctx.window.open=url=>{assert.equal(url,'about:blank');return {document:{write:v=>writes.push(v),open(){},close(){}}};};
+    h.nodes.detailedAnalysis.click();await tick();
+    assert(writes.includes(html),'the bridge HTML must be written into the new window');
   });
   console.log(`${results.length} full-source UI dialog and async regression cases passed`);
 }

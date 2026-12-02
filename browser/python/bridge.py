@@ -239,6 +239,12 @@ def dispatch(request):
         return import_record(data)
     if op == 'from_documents':
         return from_documents(data)
+    if op == 'analysis':
+        session = _session(data.get('session'))
+        name = next((document.get('file') for document in session.get('documents', [])
+                     if isinstance(document, dict) and isinstance(document.get('file'), str)),
+                    '抽卡评分记录.json')
+        return {'html': importlib.import_module('review_html').render_review(session, name)}
     if op == 'restore':
         session = _session(data.get('session', data))
         session['id'] = uuid.uuid4().hex
