@@ -82,6 +82,15 @@ class BrowserPythonBridgeTests(unittest.TestCase):
         self.assertEqual(config['recognitionVersion'], importer.RECOGNITION_VERSION)
         self.assertEqual(config['weaponVersion'], weapon_scoring.VERSION)
 
+    def test_analysis_dispatches_through_the_shared_renderer(self):
+        import review_html
+        session = self.call('restore', session=self.demo)
+        name = next((document.get('file') for document in session.get('documents', [])
+                     if isinstance(document, dict) and isinstance(document.get('file'), str)),
+                    '抽卡评分记录.json')
+        self.assertEqual(self.call('analysis', session=session),
+                         {'html': review_html.render_review(session, name)})
+
     def test_demo_restore_matches_all_local_scores_and_loss_details(self):
         expected = source_score(self.demo)
         actual = self.call('restore', session=self.demo)
