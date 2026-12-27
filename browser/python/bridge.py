@@ -194,6 +194,14 @@ def from_documents(data):
     for document in documents:
         state['importer'].validate_screenshot_import(document)
     documents = copy.deepcopy(documents)
+    if 'slots' in data:
+        slots = state['importer'].screenshot_slots([{'slot': s} for s in data['slots']])
+        preview = state['importer'].prepare_screenshot_group(documents, slots)
+        if preview and data.get('accepted') is not True:
+            return {'preview': preview}
+        if len(documents) > 1:
+            for document in documents:
+                document['sameAccountConfirmed'] = True
     session = {
         'schemaVersion': SESSION_SCHEMA,
         'id': _checked_id(data['id']) if 'id' in data else uuid.uuid4().hex,
@@ -272,6 +280,7 @@ def dispatch_json(text):
     except Exception as exc:
         result = {'ok': False, 'error': str(exc)[:1000]}
         if getattr(exc, 'code', None) in ('record_format_unrecognized',
-                                         'screenshot_missing_summary', 'screenshot_weapon_pool'):
+                                         'screenshot_missing_summary', 'screenshot_weapon_pool',
+                                         'screenshot_beginner_warning'):
             result['code'] = exc.code
         return json.dumps(result, ensure_ascii=False, allow_nan=False)

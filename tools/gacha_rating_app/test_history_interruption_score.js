@@ -57,8 +57,8 @@ test('new comparison uses independent0 start laws rather than80 inherited draws'
   checkScored(a);checkScored(b);
   assert.deepEqual(countSegments(continuous).segments,[{initialPity:0,mainDraws:80,mainSix:1}]);
   assert.notEqual(a.axes.characterSix.score,b.axes.characterSix.score);
-  assert.equal(a.actual.byAxis.up.A.draws,80);
-  assert.equal(a.actual.byAxis.up.A.up,1);
+  assert.equal(a.actual.main,80);
+  assert.equal(a.actual.up,1);
   assert.ok(b.axes.up.details.flatABCFallbackReason);
   assert.equal(b.axes.up.details.completed[0].actual,50);
 });
@@ -77,9 +77,10 @@ test('boundary before the first retained pool never treats an empty initial coll
   const input=record([pool(0,10,[[10,'伊冯']],{interruptionBefore:true})]);
   const result=scoreCharacter(input);
   checkScored(result);
-  assert.deepEqual(result.axes.limited.details.identities.map(x=>x.weight),[1]);
+  assert.equal(result.fourScores.views.mixed.events[0].new,true);
   assert.equal(result.counts.offNew,null);
-  assert.equal(result.axes.limited.details.partialHistoryCompatibility,true);
+  assert.equal(result.fourScores.partial,true);
+  assert(result.warnings.includes('New 与溢出按当前已导入流水判定'));
   assert.throws(()=>limited.scoreRecord(input),/中断修正/);
 });
 

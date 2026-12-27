@@ -24,6 +24,7 @@ export class BrowserRatingAPI {
     window.addEventListener('pagehide',event=>{
       // A back/forward-cache page will resume with its existing image DOM.
       if(event.persisted)return;
+      if(this.imageReview)this.clearImageReview(this.imageReview.id);
       for(const url of this.urls.values())URL.revokeObjectURL(url);this.urls.clear();
     });
   }
@@ -78,35 +79,71 @@ export class BrowserRatingAPI {
     }
     return [...values];
   }
+  clearImageReview(id){
+    if(this.imageReview?.id!==id)return;
+    clearTimeout(this.imageReview.timer);
+    this.imageReview=null;
+    const job=this.jobs.get(id);
+    delete job.preview;
+    job.status='cancelled';
+  }
+  async finishImages(job,group,accepted){
+    if(!accepted){job.status='cancelled';return {status:job.status};}
+    job.status='running';
+    try{
+      const session=group.session||await this.call('from_documents',{...group.input,accepted:true});
+      await this.store.save(session,{files:group.files});
+      await this.hydrate(session);
+      Object.assign(job,{status:'done',session,sessions:[session],succeeded:1,message:'已保存 1 条记录。'});
+      return {status:'done',session};
+    }catch(error){
+      job.status='error';job.message=error.message;throw error;
+    }
+  }
   async importImages(data){
-    if(!Array.isArray(data?.files)||data.files.length!==1)throw new Error('一次只能导入一张截图。');
+    if(!Array.isArray(data?.files)||!data.files.length||data.files.length>5)throw new Error('请选择限定池截图，每个窗口只放一张图。');
+    const slots=data.files.map(f=>f?.slot);
+    if(slots.length===1&&slots[0]==null)slots[0]='debut';
+    if(slots[0]!=='debut'||new Set(slots).size!==slots.length||
+       slots.some(s=>!['debut','reprint','celebration','standard','beginner'].includes(s)))
+      throw new Error('请先选择限定池截图，每个窗口只放一张图。');
+    if(this.imageReview)throw new Error('请先确认或取消上一组截图。');
     if([...this.jobs.values()].some(job=>job.status==='running'))throw new Error('已有识图任务正在运行，请等待完成。');
+    const finished=[...this.jobs.values()].filter(row=>row.status!=='running');
+    finished.slice(0,-2).forEach(row=>this.jobs.delete(row.id));
     const file=data.files[0],id=newId();
-    const job={id,status:'running',message:'正在准备本地识图…',completed:0,total:1,items:[],sessions:[],succeeded:0,failed:0};
+    const job={id,status:'running',message:'正在准备本地识图…',completed:0,total:slots.length,items:[],sessions:[],succeeded:0,failed:0};
     this.jobs.set(id,job);
     // Complete outside the API call so existing progress UI remains responsive.
     (async()=>{
       const item={index:0,name:file?.name},recordId=newId();
       try{
-        if(typeof file?.data!=='string')throw new Error('无法读取图片，请检查文件后重试。');
-        if(file.data.length>36*1024*1024)throw new Error('单张截图不能超过25 MB。');
-        const bytes=Uint8Array.from(atob(file.data),char=>char.charCodeAt(0));
-        if(bytes.length>25*1024*1024)throw new Error('单张截图不能超过25 MB。');
-        const value=await this.call('recognize',{name:file.name,bytes,id:recordId},message=>{job.message=message;});
-        await this.store.save(value.session,{files:value.files});
-        await this.hydrate(value.session);
-        job.session=value.session;job.sessions.push(value.session);job.succeeded=1;
-        job.status='done';job.message='已保存 1 条记录。';
+        const input={id:recordId,slots,documents:[]},files=[];
+        for(const [index,source] of data.files.entries()){
+          item.index=index;item.name=source?.name;
+          if(typeof source?.data!=='string')throw new Error('无法读取图片，请检查文件后重试。');
+          if(source.data.length>36*1024*1024)throw new Error('单张截图不能超过25 MB。');
+          const bytes=Uint8Array.from(atob(source.data),char=>char.charCodeAt(0));
+          if(bytes.length>25*1024*1024)throw new Error('单张截图不能超过25 MB。');
+          const value=await this.call('recognize',{name:source.name,bytes,id:recordId,slot:slots[index]},
+            message=>{job.message='（'+(index+1)+'/'+slots.length+'）'+message;});
+          input.documents.push(value.document);files.push(...value.files);job.completed=index+1;
+        }
+        delete item.name;
+        const value=await this.call('from_documents',input);
+        if(value.preview){
+          const ttl=10*60*1000;
+          this.imageReview={id,input,files,expires:Date.now()+ttl,timer:setTimeout(()=>this.clearImageReview(id),ttl)};
+          job.status='review';job.preview=value.preview;return;
+        }
+        await this.finishImages(job,{session:value,files},true);
         Object.assign(item,{status:'done',sessionId:recordId});
       }catch(error){
         job.failed=1;job.status='error';job.message='未能识别这张截图。';
         Object.assign(item,{status:'error',error:error.message});
         if(error.code)item.code=error.code;
       }
-      job.items.push(item);job.completed=1;
-      // Bound job memory; persistent history lives in IndexedDB.
-      const finished=[...this.jobs.values()].filter(row=>row.status!=='running');
-      finished.slice(0,-3).forEach(row=>this.jobs.delete(row.id));
+      job.items.push(item);
     })();
     return {id};
   }
@@ -127,6 +164,13 @@ export class BrowserRatingAPI {
     if(path.startsWith('/api/sessions/'))return this.hydrate(await this.original(path.slice('/api/sessions/'.length)));
     if(path.startsWith('/api/jobs/')){const job=this.jobs.get(path.slice('/api/jobs/'.length));if(!job)throw new Error('识图任务不存在。');return clone(job);}
     if(path==='/api/import')return this.importImages(body);
+    if(path==='/api/import/confirm'){
+      const group=this.imageReview,job=this.jobs.get(body?.id);
+      if(!group||group.id!==body?.id||job?.status!=='review')throw new Error('截图预览已失效，请重新导入。');
+      this.clearImageReview(group.id);
+      if(group.expires<=Date.now())throw new Error('截图预览已失效，请重新导入。');
+      return this.finishImages(job,group,body.accepted===true);
+    }
     if(path==='/api/records/import'){
       const data={...clone(body),confirmedCompletePools:await this.confirmed(body?.text||'')};
       const session=await this.call('import_record',data);await this.store.save(session);return session;

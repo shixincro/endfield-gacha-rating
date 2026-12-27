@@ -4,7 +4,7 @@ const labels={characterSix:'角色六星',up:'当期UP',limited:'限定',five:'�
 const ui=window.RatingUIModel;
 const edit=window.CharacterEdit;
 const characters=[...edit.LIMITED,...edit.COMMON];
-let token='',planningVersion='',characterVersion='',weaponVersion='',recognitionVersion='',scoringScenarioVersion='',interruptionVersion='',session=null,importFile=null,revision=0,timer=null,busy=false,requestId=0;
+let token='',planningVersion='',characterVersion='',weaponVersion='',recognitionVersion='',scoringScenarioVersion='',interruptionVersion='',session=null,revision=0,timer=null,busy=false,requestId=0;
 let characterDraft=null,weaponDraft=null,weaponProfileDraft=false,dialogOrigin=null,resultsTab='character';
 let autoReviewQueue=[],autoReviewIndex=0,autoReviewDirty=false,characterReviewPoolId=null;
 let navigationId=0,historyRows=[],historySelected=new Set(),historyDeleteIds=[],historyDeleting=false,historyRequestId=0,restoring=false;
@@ -132,7 +132,7 @@ function renderDraftValidation(){
   if(!characterDraft||!dialogIsCurrent())return;
   const ledger=draftValidationLedger||session.ledger,globalIssues=issuesForEditor(ledger,resultsTab),effective=effectiveCharacter(characterDraft);
   const role=resultsTab==='character';
-  const localGlobal=role?[validateInitialHistory(),validateSummaryEdits(),edit.validateLinks(characterDraft)].filter(Boolean):[];
+  const localGlobal=role?[validateInitialHistory(),validateSummaryEdits(),validateCelebration(),edit.validateLinks(characterDraft)].filter(Boolean):[];
   if(role&&characterDraft.quotaSummary&&(!Number.isSafeInteger(characterDraft.quotaSummary.Q)||characterDraft.quotaSummary.Q<0))localGlobal.push('全记录武库配额须为非负整数。');
   const localIssue=message=>({code:'current_input',severity:'error',message});
   const unique=items=>[...new Map(items.map(i=>[issueText(i),i])).values()];
@@ -236,7 +236,135 @@ async function calculate(reviewed,{preserveReview=false}={}){
     session=updated;renderLedgerIssues();renderResults();renderReviewActions();refreshHistory();return true;
   }catch(e){if(myRequest!==requestId||myRevision!==revision)return false;error(e.message);$('calculating').textContent='计算未完成，请检查提示。';return false;}
 }
-const singleImportMessage='一次只能导入一个文件。';
+const singleImportMessage='每个窗口一次只能导入一个文件。';
+const imageSlots={debut:'限定池',reprint:'复刻池',celebration:'辉光庆典池',standard:'常驻池',beginner:'新手池'};
+const slotSymbols={
+  debut:'M12 2 15 9 22 12 15 15 12 22 9 15 2 12 9 9ZM18 3v4m-2-2h4',
+  reprint:'M3 5v5h5M3.5 10a8.7 8.7 0 1 1 .7 6M12 8l3.5 4-3.5 4-3.5-4Z',
+  celebration:'M3 21 7 9l8 8Zm3-8 5 5M11 6l1-3m4 5 3-3m-2 8 4-1M7 4h.1M20 8h.1M14 11h.1',
+  standard:'M3 12 12 3l9 9-9 9ZM8 12l4-4 4 4-4 4Z',
+  beginner:'M12 21v-6C5 15 3 11 3 6c6 0 9 4 9 9Zm0-3c0-8 3-13 10-14 0 6-2 10-10 11',
+};
+const uploadFiles=new Map(),imageControls=new Map();
+let importMode='image';
+function uploadLocked(){return busy||historyDeleting||restoring||scoreSettingPending();}
+function activeUpload(){return uploadFiles.get(importMode==='record'?'record':'debut');}
+function selectedImageSlots(){return [...imageControls.keys()].filter(slot=>uploadFiles.has(slot));}
+function uploadIcon(path,cls){
+  const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),stroke=document.createElementNS(ns,'path');
+  svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('class',cls);
+  stroke.setAttribute('d',path);svg.append(stroke);return svg;
+}
+function updateImageSlots(){
+  const record=importMode==='record',file=uploadFiles.get('record'),locked=uploadLocked();
+  const count=selectedImageSlots().length;
+  $('useScreenshots').setAttribute('aria-pressed',String(!record));
+  $('useRecord').setAttribute('aria-pressed',String(record));
+  $('screenshotPanel').hidden=record;$('recordPanel').hidden=!record;
+  $('images').required=!record;
+  $('imageHint').hidden=record;$('recordHint').hidden=!record;
+  $('selection').textContent=file?.name||'尚未选择文件';
+  $('selection').title=file?.name||'';
+  $('recordPickerTitle').textContent=file?'点击更换记录文件':'点击选择或拖入记录文件';
+  $('recordPanel').classList.toggle('filled',!!file);
+  $('clearRecord').hidden=!file;
+  for(const id of ['useScreenshots','useRecord','homeRecordFile','clearRecord'])$(id).disabled=locked;
+  const needsMain=!record&&!activeUpload()&&count>0;
+  $('poolHint').hidden=!needsMain;
+  $('poolHint').textContent=needsMain?'还需选择限定池截图。':'';
+  $('fileCount').textContent=record?'':count?'已选 '+count+' 张':'';
+  $('import').disabled=locked||!activeUpload();
+  for(const [slot,control] of imageControls){
+    const selected=uploadFiles.get(slot);
+    control.wrap.classList.toggle('filled',!!selected);
+    control.wrap.classList.toggle('missing',needsMain&&slot==='debut');
+    control.fileName.textContent=selected?.name||'选择或拖入截图';
+    control.input.title=selected?selected.name+' · 点击更换':'选择或拖入'+imageSlots[slot]+'截图';
+    control.input.setAttribute('aria-label',imageSlots[slot]+'截图（'+(slot==='debut'?'必选':'可选')+'）'+(selected?'，已选 '+selected.name+'，点击更换':''));
+    control.clear.hidden=!selected;
+    control.input.disabled=control.clear.disabled=locked;
+  }
+}
+function clearSelection(slot){
+  uploadFiles.delete(slot);
+  const input=slot==='record'?$('homeRecordFile'):imageControls.get(slot).input;
+  input.value='';
+}
+function switchImportMode(mode){
+  if(uploadLocked())return;
+  importMode=mode;
+  setScreenshotGuidance();error('');updateImageSlots();
+}
+function removeSelection(slot){
+  if(uploadLocked())return;
+  clearSelection(slot);setScreenshotGuidance();error('');updateImageSlots();
+  (slot==='record'?$('homeRecordFile'):imageControls.get(slot).input).focus();
+}
+function enableDrop(target,slot){
+  target.ondragover=e=>{
+    e.preventDefault();e.stopPropagation?.();
+    if(target!==$('dropzone'))$('dropzone').classList.remove('drag');
+    if(!uploadLocked())target.classList.add('drag');
+  };
+  target.ondragleave=e=>{
+    e.stopPropagation?.();if(!target.contains(e.relatedTarget))target.classList.remove('drag');
+  };
+  target.ondrop=e=>{
+    e.preventDefault();e.stopPropagation?.();target.classList.remove('drag');$('dropzone').classList.remove('drag');
+    selected(e.dataTransfer.files,slot);
+  };
+}
+for(const [slot,label] of Object.entries(imageSlots)){
+  const main=slot==='debut',wrap=el('div',undefined,'pool-slot'),pick=el('label');
+  const input=main?$('images'):el('input'),fileName=el('span',undefined,'slot-file');
+  if(!main){
+    input.type='file';input.id='image-'+slot;input.accept=$('images').accept;
+  }
+  input.hidden=false;input.required=main;
+  const clear=el('button','移除','remove-file');
+  clear.type='button';clear.setAttribute('aria-label','移除'+label+'截图');
+  const title=el('span',undefined,'slot-heading'),status=el('span',undefined,'slot-choice');
+  title.append(el('strong',label),el('small',main?'必选':'可选'));
+  status.append(uploadIcon('M5 12h14M12 5v14','slot-add'),uploadIcon('m5 12 4 4L19 6','slot-check'),fileName);
+  wrap.dataset.slot=slot;
+  pick.append(uploadIcon(slotSymbols[slot],'slot-symbol'),title,status,input);
+  wrap.append(pick,clear);$('poolSlots').append(wrap);
+  imageControls.set(slot,{wrap,input,fileName,clear});
+  input.onchange=e=>selected(e.target.files,slot);
+  clear.onclick=()=>removeSelection(slot);
+  enableDrop(wrap,slot);
+}
+$('useScreenshots').onclick=()=>switchImportMode('image');
+$('useRecord').onclick=()=>switchImportMode('record');
+$('homeRecordFile').onchange=e=>selected(e.target.files,'record');
+$('clearRecord').onclick=()=>removeSelection('record');
+enableDrop($('recordPanel'),'record');
+enableDrop($('dropzone'),'debut');
+updateImageSlots();
+function reviewScreenshots(preview,images,canAccept=true){
+  const dialog=$('imageReviewDialog'),body=$('imageReviewBody'),urls=[];
+  body.replaceChildren();
+  if(preview.length>1)body.append(el('p',preview.some(p=>p.missingUid)?
+    '部分图片未读到 UID。请确认全部截图属于同一账号，且每张都包含该池完整记录。':'请核对同一账号的卡池和主抽数，确认后将合并保存。'));
+  for(const p of preview){
+    const row=el('article',undefined,'image-review-row'),info=el('div');
+    info.append(el('strong',imageSlots[p.slot]+(Number.isInteger(p.total)?' · '+p.total+' 抽':'')),
+      el('p',p.titles||'无池名','small'),el('span',p.file,'small muted'));
+    if(p.warning)info.append(el('p',p.warning,'warning'));
+    const url=URL.createObjectURL(images.get(p.slot)),link=el('a'),img=el('img');
+    urls.push(url);link.href=url;link.target='_blank';link.rel='noopener';img.src=url;img.alt='查看'+imageSlots[p.slot]+'原图';
+    link.append(img);row.append(link,info);body.append(row);
+  }
+  $('imageReviewAccept').hidden=!canAccept;
+  $('imageReviewAccept').textContent=preview.length>1?'确认同一账号并导入':'确认导入当前窗口';
+  return new Promise(resolve=>{
+    let accepted=false;
+    $('imageReviewCancel').onclick=()=>dialog.close();
+    $('imageReviewAccept').onclick=()=>{accepted=true;dialog.close();};
+    const closed=()=>{dialog.removeEventListener('close',closed);body.replaceChildren();for(const url of urls)URL.revokeObjectURL(url);resolve(accepted);};
+    dialog.addEventListener('close',closed);dialog.showModal();
+  });
+}
 function setScreenshotGuidance(code){
   const missing=code==='screenshot_missing_summary', weapon=code==='screenshot_weapon_pool';
   $('screenshotMissingSummary').hidden=!missing;
@@ -245,35 +373,75 @@ function setScreenshotGuidance(code){
   if(missing||weapon)$(missing?'screenshotMissingSummaryTitle':'screenshotWeaponPoolTitle').focus();
   return missing||weapon;
 }
-function selected(list){
-  if(busy||restoring||historyDeleting||scoreSettingPending())return;
+function selected(list,slot='debut'){
+  if(uploadLocked()||!list?.length)return;
+  const file=list[0],kind=inputFileKind(file);
+  // Keep the original mixed picker and drag shortcut. Never send record data to OCR.
+  const redirect=slot==='debut'&&kind==='record'&&list.length===1;
+  if(redirect)slot='record';
+  importMode=slot==='record'?'record':'image';
   setScreenshotGuidance();
-  importFile=list.length===1?list[0]:null;
-  $('selection').textContent=importFile?.name||'尚未选择文件';
-  $('import').disabled=!importFile;
-  if(list.length>1){$('images').value='';error(singleImportMessage);}
-  else error('');
+  const message=list.length!==1?singleImportMessage:
+    slot==='record'&&kind!=='record'?'请选择一个 TXT 或 JSON 记录文件。':
+    slot!=='record'&&kind!=='image'?'不支持的文件。'+imageSlots[slot]+'请放入一张 PNG、JPG 或 WebP 截图。':'';
+  if(message)clearSelection(slot);
+  else{
+    uploadFiles.set(slot,file);
+    const input=slot==='record'?$('homeRecordFile'):imageControls.get(slot).input;
+    if(input.files?.[0]!==file&&typeof FileList!=='undefined'&&list instanceof FileList){
+      // Use a fresh list. Drop event data and the original picker can be cleared by the browser.
+      try{
+        const transfer=new DataTransfer();transfer.items.add(file);input.files=transfer.files;
+      }catch{
+        // Some mobile pickers expose read-only file lists. The upload uses the File in uploadFiles.
+        input.value='';
+      }
+    }
+    if(redirect&&$('images').files?.[0]===file)$('images').value='';
+  }
+  updateImageSlots();error(message);
 }
 function inputFileKind(file){return /\.(?:txt|json)$/i.test(file.name||'')?'record':/\.(?:png|jpe?g|webp)$/i.test(file.name||'')?'image':null;}
-$('images').onchange=e=>selected(e.target.files);
-const dz=$('dropzone');dz.ondragover=e=>{e.preventDefault();dz.classList.add('drag');};dz.ondragleave=()=>dz.classList.remove('drag');
-dz.ondrop=e=>{e.preventDefault();dz.classList.remove('drag');$('images').value='';selected(e.dataTransfer.files);};
 const readFile=f=>new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('无法读取文件'));reader.readAsDataURL(f);});
-async function importImageFile(file){
+async function importImageFile(){
   status('正在读取截图…',true);
-  const job=await api('/api/import',{files:[{name:file.name,data:await readFile(file)}]});
+  // Keep the preview and saved document order independent of file selection order.
+  const images=new Map(selectedImageSlots().map(slot=>[slot,uploadFiles.get(slot)])),files=[];
+  let bytes=0;
+  for(const [slot,source] of images){
+    bytes+=source.size;
+    if(source.size>25*1024*1024)throw Error(imageSlots[slot]+'截图不能超过25 MB。');
+    if(bytes>=75*1024*1024-8192)throw Error('截图合计过大，请缩小图片后再试。');
+    const data=await readFile(source),same=files.find(f=>f.data===data);
+    if(same)throw Error(imageSlots[same.slot]+'和'+imageSlots[slot]+'选了同一张截图，请更换或移除其中一张。');
+    files.push({slot,name:source.name,data});
+  }
+  const job=await api('/api/import',{files});
   while(true){
-    const progress=await api('/api/jobs/'+job.id);
+    let progress=await api('/api/jobs/'+job.id);
+    if(progress.status==='review'){
+      status('');
+      const accepted=await reviewScreenshots(progress.preview,images);
+      if(accepted)status('正在计算并保存…',true);
+      progress=await api('/api/import/confirm',{id:job.id,accepted});
+      if(!accepted)return null;
+    }
     if(progress.status==='error'){
       const item=progress.items?.[0];
       const failure=Error(item?.error||progress.message||'未能识别，请检查图片后重试。');
       failure.code=item?.code||progress.code;
+      if(failure.code==='screenshot_beginner_warning'){
+        status('');
+        await reviewScreenshots([{slot:'debut',total:40,file:images.get('debut').name,warning:failure.message}],images,false);
+        return null;
+      }
+      if(images.size>1)failure.sourceFile=item?.name||'本组截图';
       throw failure;
     }
     if(progress.status==='done'){
       const recognized=progress.session||progress.sessions?.[0];
       if(!recognized)throw Error('未收到识图结果，请在本机历史记录中查看。');
-      return {sessions:[recognized],summary:'已导入 1 张截图。可在本机历史记录中打开。'};
+      return {sessions:[recognized],summary:'已导入 '+files.length+' 张截图。可在本机历史记录中打开。'};
     }
     status(progress.message,true);
     await new Promise(resolve=>setTimeout(resolve,900));
@@ -291,22 +459,25 @@ async function openSavedSession(id){
   }catch(e){if(navigation===navigationId){error(e.message);status('');}return false;}
 }
 $('import').onclick=async()=>{
-  if(!importFile||busy||historyDeleting||restoring||scoreSettingPending())return;
-  const file=importFile,kind=inputFileKind(file);
+  const file=activeUpload(),kind=importMode;
+  if(!file||uploadLocked())return;
   setScreenshotGuidance();
   error('');
   try{
-    if(!kind)throw Error('不支持的文件。请选择 PNG、JPG、WebP、TXT 或 JSON。');
-    if(kind==='image'&&file.size>25*1024*1024)throw Error('单张截图不能超过25 MB。');
     busy=true;navigationId++;updateHistoryControls();
-    const result=kind==='image'?await importImageFile(file):await importRecordFile(file);
+    const result=kind==='image'?await importImageFile():await importRecordFile(file);
+    if(!result){status('已取消导入，未保存记录。');return;}
     const first=result.sessions[0];
+    if(first&&!result.failures?.length){
+      if(kind==='record')clearSelection('record');
+      else for(const slot of imageControls.keys())clearSelection(slot);
+    }
     if(first)await loadSession(first,{reviewImport:kind==='image'&&first.documents?.some(d=>d.sourceImage)});
     showRecordImportFeedback(result.summary,result.failures,result.warnings,!!first);
     await refreshHistory();
   }catch(e){
     if(kind==='image'&&setScreenshotGuidance(e.code)){status('');error('');}
-    else showRecordImportFeedback('导入失败。',[file.name+'：'+displayText(e.message)]);
+    else showRecordImportFeedback('导入失败。',[(e.sourceFile||(kind==='image'&&selectedImageSlots().length>1?'本组截图':file.name))+'：'+displayText(e.message)]);
     if(e.code==='record_format_unrecognized')showUnsupportedRecordFormat([file.name]);
   }finally{
     busy=false;updateHistoryControls();
@@ -419,7 +590,8 @@ function cancelResults(){
 }
 function renderSourceEvidence(target,docs){
   for(const d of docs){const src=d.sourceImage;if(typeof src!=='string'||!src.startsWith('/data/'))continue;
-    const figure=el('figure',undefined,'pool-evidence'),a=el('a'),img=el('img');a.href=src;a.target='_blank';a.rel='noopener';img.src=src;img.alt=d.file||'识别原图';img.loading='lazy';a.append(img);figure.append(a,el('figcaption',d.file||'识别原图'));target.append(figure);
+    const url=window.BrowserRating?.evidenceURL?.(src)||src;
+    const figure=el('figure',undefined,'pool-evidence'),a=el('a'),img=el('img');a.href=url;a.target='_blank';a.rel='noopener';img.src=url;img.alt=d.file||'识别原图';img.loading='lazy';a.append(img);figure.append(a,el('figcaption',d.file||'识别原图'));target.append(figure);
   }
 }
 function poolSource(p){
@@ -435,7 +607,8 @@ function renderReviewActions(){
   const bad=hasData&&characterConflicts(session.ledger);
   roleButton.classList.toggle('is-consistent',hasData&&!bad);
   roleButton.classList.toggle('has-conflicts',!!bad);
-  roleButton.setAttribute('aria-label','限定池识别结果'+(hasData?(bad?'，有矛盾':'，自洽'):''));
+  roleButton.textContent=hasExtraRecords()?'角色池识别结果':'限定池识别结果';
+  roleButton.setAttribute('aria-label',roleButton.textContent+(hasData?(bad?'，有矛盾':'，自洽'):''));
   $('manualSupplement').disabled=!session||busy||historyDeleting||restoring||scoreSettingPending();
   $('weaponConfigured').classList.toggle('is-active',active);$('weaponConfigured').setAttribute('aria-pressed',String(active));
   $('openResults').disabled=!session||historyDeleting||restoring;$('weaponConfigured').disabled=!w||historyDeleting||restoring||scoreSettingPending();
@@ -468,7 +641,7 @@ function openResults(mode='character',enableProfile=false,{fromQueue=false,poolI
   $('characterTabs').hidden=weapon;$('weaponResultsPanel').hidden=!weapon;
   const headerConflict=step?.type==='info'&&issuesForEditor(session.ledger,'character').some(i=>i.code==='character_summary_mismatch');
   selectRoleTab(step?.type==='history'?2:headerConflict?3:0);
-  $('resultsDialogTitle').textContent=weapon?'武器修正':'限定池识别结果';
+  $('resultsDialogTitle').textContent=weapon?'武器修正':hasExtraRecords()?'角色池识别结果':'限定池识别结果';
   if(weapon)renderWeaponReview();else renderCharacterReview();
   renderReviewActions();
   $('resultsApply').textContent=autoReviewQueue.length?'保存并继续':'保存修改';
@@ -749,9 +922,10 @@ function renderHypothesisComparison(response,additionalFive){
   };
   for(const key of ['characterSix','up','limited',...(additionalFive==null?[]:['five'])]){
     const before=response.before?.axes?.[key],after=response.after?.axes?.[key];
-    if(key==='five')append(labels[key],fiveDifference(before),fiveDifference(after),' 个',true,value=>fiveDifferenceText(value,'暂不可用'),1);
-    else append(labels[key],before?.score,after?.score,' 分');
-    for(const [side,axis]of [['当前',before],['假设后',after]])if(axis?.reason)target.append(el('p',labels[key]+' · '+side+'：'+displayText(axis.reason),'muted small'));
+    const label=key==='limited'&&(before?.details?.metric==='catalog'||after?.details?.metric==='catalog')?'图鉴':labels[key];
+    if(key==='five')append(label,fiveDifference(before),fiveDifference(after),' 个',true,value=>fiveDifferenceText(value,'暂不可用'),1);
+    else append(label,before?.score,after?.score,' 分');
+    for(const [side,axis]of [['当前',before],['假设后',after]])if(axis?.reason)target.append(el('p',label+' · '+side+'：'+displayText(axis.reason),'muted small'));
   }
   for(const [label,summarize]of [['期望亏损',ui.planningOverview],['机会亏损',ui.planningOpportunityOverview]]){
     const before=summarize(response.before?.planning),after=summarize(response.after?.planning);
@@ -889,8 +1063,103 @@ function renderUnresolvedPoolCards(){
     target.append(block);
   }
 }
+function specialEntries(){
+  return (session?.documents||[]).flatMap(d=>d.auxiliaryRecords||[]).filter(r=>r.kind==='character');
+}
+function hasExtraRecords(){
+  return specialEntries().length>0||session?.documents?.some(d=>d.kind==='special');
+}
+function celebrationTotal(){
+  const picture=session?.documents?.find(d=>d.specialPools?.celebration)?.specialPools.celebration;
+  if(picture)return (picture.visits||[]).reduce((n,v)=>n+v.total,0);
+  return specialEntries().filter(i=>i.banner==='辉光庆典'||i.scoreScope==='auxiliary-celebration').reduce((n,i)=>n+i.main,0);
+}
+function validateCelebration(){
+  const choice=characterDraft?.specialPools?.celebration;
+  if(!choice)return '';
+  const {freeDrawPositions:p,freeAllowance:n}=choice;
+  if(n!=null&&(!Number.isInteger(n)||n<0||n>10000))return '庆典赠送主抽额度须为 0 至 10000 的整数。';
+  if(p&&(!Array.isArray(p)||new Set(p).size!==p.length||p.some(at=>!Number.isInteger(at)||at<1||at>celebrationTotal())))return '请按实际主抽位置填写不重复的序号，每个序号在 1 至 '+celebrationTotal()+' 之间。';
+  if(p&&n!=null)return '赠送主抽额度和位置只需填写一项。';
+  return '';
+}
+function auxiliaryRecordDetails(item){
+  const title=[item.banner,item.main+' 主抽'];
+  if(item.rush)title.push(item.rush+' 加急抽');
+  if(Number.isFinite(item.six))title.push(item.six+' 个六星');
+  const rows=item.sourceRowsDetailed;
+  if(!Array.isArray(rows)||!rows.length)return el('p',title.join(' · '),'small');
+  const details=el('details',undefined,'pool-source-lines');
+  details.append(el('summary',title.join(' · ')));
+  const complete=item.openingConfirmed===true&&!item.pendingRows?.length;
+  const sourceRef=r=>Number.isInteger(r.sequence)?'源序号 '+r.sequence:'位置待核对';
+  const main=[],rush=[],rewards=[];
+  for(const row of rows){
+    if(row.classification!=='draw'||row.rarity!==6)continue;
+    const name=row.name||'角色待核对';
+    if(row.isRush===true)rush.push(name+'（'+sourceRef(row)+'）');
+    else if(row.isRush===false){
+      const at=complete&&Number.isInteger(row.mainBefore)?'第 '+(row.mainBefore+1)+' 抽':sourceRef(row);
+      main.push(at+' '+name);
+    }
+  }
+  for(const reward of item.rewards||[]){
+    const at=complete&&Number.isInteger(reward.at)?'第 '+reward.at+' 抽后 ':'';
+    rewards.push(at+(reward.name||(reward.kind==='character-token'?'信物':'赠礼')));
+  }
+  if(!complete)details.append(el('p','记录起点或条目待核对，按来源显示。','muted small'));
+  const report=(label,list)=>details.append(el('p',label+' · '+(list.join('、')||(complete?'未出六星':'暂无可确认的六星')),'small'));
+  report('主抽',main);
+  if(item.rush)report('加急',rush);
+  if(rewards.length)report('记录中的赠礼',rewards);
+  return details;
+}
+function renderSpecialReview(){
+  const root=$('specialReview');root.replaceChildren();
+  root.hidden=!hasExtraRecords()||!!autoReviewQueue.length;if(root.hidden)return;
+  const total=celebrationTotal(),block=el('details');block.open=!!total;
+  block.append(el('summary',total?'其他角色池 · 庆典赠送主抽':'其他角色池记录'));
+  for(const doc of session.documents.filter(d=>d.kind==='special')){
+    const kind=doc.screenshotFamily,source=doc.specialPools?.[kind],visits=source?.visits||[];
+    const line=el('details',undefined,'pool-source-lines');
+    line.append(el('summary',imageSlots[kind]+' · '+(source?.holdReason||visits.reduce((a,v)=>a+v.total,0)+' 抽')));
+    for(const v of visits){
+      const main=v.events.map(e=>'第 '+e.at+' 抽 '+e.character).join('、')||'未出六星';
+      line.append(el('p',(v.seriesId?v.seriesId+' · '+v.total+' 主抽':'主抽')+' · '+main,'small'));
+      for(const [index,b] of (v.rushBatches||[]).entries()){
+        const heading='加急第 '+(index+1)+' 批'+(b.timingEvidence==='assumed-at-unlock'?'（按解锁时使用）':'');
+        line.append(el('p',heading+' · '+(b.events.map(e=>'第 '+e.at+' 抽 '+e.character).join('、')||'未出六星'),'muted small'));
+      }
+    }
+    if(source?.holdReason)for(const card of doc.screenshotEvidence?.cards||[]){
+      for(const [label,rows] of [['主抽',card.main],['加急',card.rush]])if(rows?.length)
+        line.append(el('p',(card.rawTitle||'无池名')+' · '+label+'间隔（原图顺序） '+rows.map(e=>(e.pulls??'?')+' 抽 '+(e.character||'')).join('、')));
+    }
+    renderSourceEvidence(line,[doc]);block.append(line);
+  }
+  for(const item of specialEntries())block.append(auxiliaryRecordDetails(item));
+  if(total){
+    const choice=characterDraft.specialPools?.celebration||{},grid=el('div',undefined,'pool-meta');
+    block.append(el('p','辉光庆典共 '+total+' 主抽。额外赠送的主抽可填额度或序号，留空沿用原记录。加急十连和固定赠礼不填。','muted small'));
+    function modify(fn){
+      const pools=characterDraft.specialPools??={},current=pools.celebration??={};
+      fn(current);
+      if(!Object.keys(current).length)delete pools.celebration;
+      if(!Object.keys(pools).length)delete characterDraft.specialPools;
+    }
+    grid.append(field('赠送主抽额度（选填）',choice.freeAllowance,v=>modify(c=>{
+      if(v==null)delete c.freeAllowance;else c.freeAllowance=v;
+    })),field('或填具体位置（如 1,2,30）',choice.freeDrawPositions?.join(','),v=>modify(c=>{
+      if(!v?.trim())delete c.freeDrawPositions;
+      else c.freeDrawPositions=v.trim().split(/[、，,\s]+/).map(x=>/^\d+$/.test(x)?Number(x):null);
+    }),'text'));
+    block.append(grid);
+  }
+  root.append(block);
+}
 function renderCharacterReview(focusEvent=null,focusPoolId=null){
   if(!characterDraft)return;
+  renderSpecialReview();
   renderInterruptionReview();renderInitialHistory();renderSummaryReview();renderManualPoolTools();renderUnresolvedPoolCards();
   const effective=effectiveCharacter(characterDraft);
   const expanded=new Set([...$('review').querySelectorAll('details')].filter(n=>n.open).map(n=>n.dataset.poolId));
@@ -1126,7 +1395,7 @@ function applyResults(){
   const poolsToSave=(queued&&item.type==='pool'?[...new Set([...changedPools,characterDraft.pools.find(p=>p.id===item.id)])].filter(Boolean):changedPools).filter(p=>effectiveIds.has(p.id));
   const characterChanged=resultsTab==='character'&&(JSON.stringify(characterDraft)!==JSON.stringify(original)||poolsToSave.length>0);
   const weaponChanged=resultsTab==='weapon'&&weaponDraft&&(JSON.stringify(weaponDraft)!==JSON.stringify(session.ledger.weapon)||weaponProfileDraft!==hasWeaponProfile(session.ledger.weapon)||item?.type==='weapon');
-  const initialProblem=resultsTab==='character'&&(edit.validateInterruption(characterDraft)||validateInitialHistory()||validateSummaryEdits());
+  const initialProblem=resultsTab==='character'&&(edit.validateInterruption(characterDraft)||validateInitialHistory()||validateSummaryEdits()||validateCelebration());
   if(initialProblem){dialogError('characterDialogError',initialProblem);selectRoleTab(0);return;}
   if(characterChanged&&characterDraft.quotaSummary&&(!Number.isSafeInteger(characterDraft.quotaSummary.Q)||characterDraft.quotaSummary.Q<0)){
     dialogError('characterDialogError','全记录武库配额须为非负整数。');selectRoleTab(0);return;
@@ -1222,24 +1491,295 @@ function luckColor(value){
   if(value<=30)return '#bf4900';
   return '#3f535e';
 }
-function renderResults(){
-  const r=session.result;$('calculating').hidden=true;$('radar').hidden=false;$('save').disabled=historyDeleting;
-  const title=ui.luckTitle(r.axes),heading=$('luckTitle');
+const scoreScopes=new WeakMap();
+const scopeLabels={mixed:'混算',debut:'仅常规',reprint:'仅重构',celebration:'仅庆典'};
+function axisLabel(key,result=session?.result){
+  return key==='limited'&&result?.character?.fourScores?'图鉴':labels[key];
+}
+function fourValue(axis){
+  if(axis?.details?.scoreRange)return rangeText(axis.details.scoreRange)+' 分';
+  return Number.isFinite(axis?.score)?axis.score.toFixed(2)+' 分':axis?.reason||'—';
+}
+// Comparison values come from the same score law as the selected percentile.
+// Round only for display. In particular, never subtract the two rounded means.
+function scoreComparisonRows(key,axis){
+  const c=axis?.details?.comparison;
+  const metric={characterSix:'six',up:'up',limited:'catalog'}[key];
+  if(!c||!metric||c.metric!==metric)return [];
+  const rows=[],six=metric==='six',catalog=metric==='catalog',unit=six?' 抽／六星':' 抽';
+  const pair=a=>Array.isArray(a)&&a.length===2&&a.every(Number.isFinite);
+  const amount=(value,range)=>Number.isFinite(value)?value.toFixed(2)+unit:pair(range)?rangeText(range)+unit:'—';
+  if(c.projected){
+    rows.push(['结算范围','含补完预测']);
+    if(Number.isFinite(c.observed))rows.push(['当前已花',amount(c.observed)]);
+  }
+  const noSix=six&&c.six===0;
+  rows.push([six?'实际均抽':c.projected?'预计补齐后':'实际消耗',noSix?'尚未出六星':amount(c.actual,c.actualRange)]);
+  rows.push([six?'期望均抽':catalog?'折算期望':'期望消耗',amount(c.expected)]);
+  const delta=Number.isFinite(c.delta)?[c.delta,c.delta]:c.deltaRange;
+  if(!noSix&&pair(delta)&&Number.isFinite(c.expected)&&(Number.isFinite(c.actual)||pair(c.actualRange))){
+    const [lo,hi]=delta.map(n=>Number(n.toFixed(2)));
+    const direction=n=>n>0?'少用':'多用';
+    const prefix=catalog?'比折算期望':'比期望';
+    const endpoint=n=>n?prefix+direction(n)+' '+amount(Math.abs(n)):'与期望持平';
+    let text;
+    if(lo===hi)text=endpoint(lo);
+    else if(lo*hi<=0)text=endpoint(lo)+' ～ '+endpoint(hi);
+    else text=prefix+direction(lo)+' '+amount(null,lo<0?[-hi,-lo]:[lo,hi]);
+    rows.push(['差值',text]);
+  }
+  if(six&&c.conditional)rows.push(['参照范围','期望按至少出一金计算']);
+  return rows;
+}
+function renderRadarResult(r){
+  const view=r.character?.fourScores?.views?.[scoreScopes.get(r)];
+  const axes=view?{...r.axes,characterSix:view.characterSix,up:view.up,limited:view.catalog}:r.axes;
+  const title=ui.luckTitle(axes),heading=$('luckTitle');
   heading.textContent=title.name;heading.hidden=false;
   heading.style.color=luckColor(title.complete?(title.highCount>title.lowCount?90:title.lowCount>title.highCount?10:50):null);
-  drawRadar(r.axes);renderPlanningHighlights(r.planning);renderPlanning(r.planning);renderScoringScenario();
+  drawRadar(axes);
+}
+function appendSixBreakdown(parent,axis){
+  const d=axis?.details,c=d?.comparison;
+  if(d?.method!=='joint-six-mean'||!d.lines?.length||!c)return;
+  const table=el('table',undefined,'six-breakdown');
+  table.append(el('caption','六星均抽明细'));
+  const head=el('thead'),headers=el('tr'),body=el('tbody'),foot=el('tfoot');
+  for(const title of ['卡池','主抽','加急','计分抽数','六星']){
+    const heading=el('th',title);heading.scope='col';headers.append(heading);
+  }
+  head.append(headers);
+  function add(parent,label,values){
+    const tr=el('tr'),name=el('th',label);name.scope='row';tr.append(name);
+    for(const n of values)tr.append(el('td',Number.isFinite(n)?String(n):'—'));
+    parent.append(tr);
+  }
+  for(const s of d.lines)add(body,imageSlots[s.kind]||familyNames[s.kind]||'其他',[s.main,s.rush,s.cost,s.observed]);
+  add(foot,'合计',[d.main,d.rush,c.observed,c.six]);
+  table.append(head,body,foot);
+  parent.append(table);
+  if(c.six>0&&Number.isFinite(c.observed)&&Number.isFinite(c.actual)){
+    parent.append(el('p',c.observed+' 抽 ÷ '+c.six+' 个六星 = '+c.actual.toFixed(2)+' 抽／六星','six-equation'));
+  }
+  parent.append(el('p','主抽扣除赠送主抽后计入成本。加急只计出金，固定赠礼不计六星。','muted small'));
+}
+function appendFourSummary(target,r,axes){
+  const data=r?.character?.fourScores;
+  if(!data){
+    if(r?.character?.compatibilityReason)target.append(el('p','区间评分 · '+r.character.compatibilityReason,'muted small'));
+    return;
+  }
+  const scope=scoreScopes.get(r)||'mixed',view=data.views?.[scope]||{},lines=view.lines||[];
+  const comparisons=['characterSix','up','limited'].map(key=>[key,scoreComparisonRows(key,axes[key])]);
+  const hasComparison=comparisons.some(([,rows])=>rows.length);
+  if(!lines.length&&!hasComparison)return;
+  const scopes=Object.keys(scopeLabels).filter(k=>data.views?.[k]);
+  const showFilter=scopes.length>=3||scopes.length>1&&Object.keys(r.character.specialPools||{}).some(k=>k==='standard'||k==='beginner');
+  if(showFilter){
+    const bar=el('div',undefined,'score-scope');bar.setAttribute('role','group');bar.setAttribute('aria-label','角色评分范围');
+    for(const k of scopes){
+      const button=el('button',scopeLabels[k]);button.type='button';
+      button.title=k==='mixed'?'合并已纳入评分的角色池':'只看'+imageSlots[k];
+      button.setAttribute('aria-pressed',String(k===scope));button.dataset.scope=k;
+      button.onclick=()=>{
+        const expanded=target.querySelector('.four-details')?.open;
+        const specialOpen=target.querySelector('.special-score-details')?.open;
+        if(k==='mixed')scoreScopes.delete(r);else scoreScopes.set(r,k);
+        renderRadarResult(r);
+        const details=target.querySelector('.four-details');
+        if(expanded&&details)details.open=true;
+        const special=target.querySelector('.special-score-details');
+        if(specialOpen&&special)special.open=true;
+        target.querySelector('.score-scope [aria-pressed="true"]')?.focus({preventScroll:true});
+      };
+      bar.append(button);
+    }
+    target.prepend(bar);
+  }
+  const block=el('div',undefined,'four-result');
+  if(lines.length){
+    const total=key=>lines.reduce((x,s)=>x+s[key],0);
+    const budget=['主抽 '+total('main'),'加急 '+total('rush'),'实耗 '+total('paid')+' 永久抽'];
+    const fixed=axes.characterSix?.details?.comparison?.fixed;
+    if(fixed>0){
+      const labels=(axes.characterSix.details.lines||[]).filter(s=>s.kind==='standard'||s.kind==='beginner').map(s=>familyNames[s.kind]);
+      budget.push('另有'+(labels.join('、')||'常驻、新手')+' '+fixed+' 抽');
+    }
+    if(total('excludedDraws'))budget.push('UP 已结算 '+total('cost')+' 永久抽');
+    const summary=el('p',undefined,'score-budget');
+    for(const text of budget)summary.append(el('span',text));
+    block.append(summary);
+  }
+  if(scope!=='mixed')block.append(el('p','五星、武器与亏损沿用原范围。','score-scope-note'));
+  if(view.pending?.length)block.append(el('p','含补完预测 · '+view.pending.map(p=>p.id+' '+p.progress+'/120').join('、'),'score-caution'));
+  if(data.partial)block.append(el('p','New 与溢出按当前已导入流水判定','score-caution'));
+  if(data.assumedOrder)block.append(el('p','缺少跨池时间顺序，暂按常规、重构、庆典的顺序判定持有量和图鉴。','score-caution'));
+  for(const s of lines)if(s.excludedDraws)block.append(el('p',familyNames[s.kind]+' UP 另有 '+s.excludedDraws+' 抽未结算 · 当前水位 '+s.water,'score-caution'));
+  const details=el('details',undefined,'four-details');
+  const caption=hasComparison?'查看期望差值与抽数明细':'查看歪限定与抽数明细';
+  details.append(el('summary',Number.isFinite(view.limited?.score)||view.limited?.details?.scoreRange?'限定分 '+fourValue(view.limited)+' · '+caption:caption));
+  function row(name,value,parent=details){
+    const line=el('div',undefined,'four-row');
+    line.append(el('span',name),el('strong',value));parent.append(line);
+  }
+  for(const [key,rows] of comparisons){
+    const name={characterSix:'六星',up:'UP',limited:'图鉴'}[key];
+    if(!rows.length){if(axes[key])row(name+'分',fourValue(axes[key]));continue;}
+    const section=el('section',undefined,'score-comparison');
+    section.setAttribute('data-axis',key);
+    row(name+'分',fourValue(axes[key]),section);
+    for(const [label,value] of rows)row(label,value,section);
+    details.append(section);
+  }
+  if(view.limited)row('限定分',fourValue(view.limited));
+  appendSixBreakdown(details,axes.characterSix);
+  const off=view.offLimited;
+  if(off){
+    details.append(el('h4','歪限定分'));
+    for(const [name,axis]of [['歪限定数分',off.limCount],['歪 New 分',off.newCount]]){
+      const hit=axis.details;
+      row(name+(hit.total?' · '+hit.observed+'/'+hit.total:''),fourValue(axis));
+    }
+  }
+  if(hasComparison){
+    details.append(el('p','分数表示在模拟参照中的分位，并列各算半分。差值按未舍入的期望和实际用量计算。','muted small'));
+    const six=axes.characterSix?.details?.comparison;
+    if(six){
+      if(six.fixed>0&&!axes.characterSix.details.lines?.length)details.append(el('p','六星均抽含常驻和新手共 '+six.fixed+' 抽及对应出金。','muted small'));
+      if(lines.length)details.append(el('p','六星按同一 UP 目标比较，未完成段和尾抽按相同主抽数比较。','muted small'));
+    }
+  }
+  const newCount=axes.limited?.details?.creditCount,limCount=view.limited?.details?.creditCount;
+  if(Number.isFinite(newCount)&&Number.isFinite(data.value)){
+    details.append(el('p','图鉴抵扣 '+newCount+' 个歪 New，限定抵扣 '+(limCount??'—')+' 个未溢出的歪限定。每个按 '+data.value+' 抽换算，实际消耗不变。','muted small'));
+  }
+  if(lines.length)details.append(el('p','A 从开池算到首个主池 UP，含出货当抽。B 是之后的主抽。加急出货计入目标，主池保底进度照旧。','muted small'));
+  for(const s of lines){
+    const label=familyNames[s.kind];
+    details.append(el('h4',label+' · 当前水位 '+s.water));
+    row('UP 结算',s.cost+' 永久抽 · '+s.observed+' 份');
+    for(const p of data.lines?.[s.kind]?.rows||[]){
+      const title=s.kind==='celebration'?'辉光庆典':p.name+' · '+p.up;
+      const text=[p.main+' 抽','实耗 '+p.paid,'A '+p.aDraws+' / B '+p.bDraws,'入场水位 '+p.opening];
+      if(p.off?.length)text.push('可 New '+p.kNew,'未满潜 '+p.kNonMax);
+      if(p.rushSix)text.push('加急六星 '+p.rushSix+' 个，含 UP '+p.rushUp+' 份');
+      if(p.gifts)text.push('赠礼 '+p.gifts+' 份');
+      if(p.inherited120)text.push('跨期保底继承');
+      details.append(el('p',title,'four-pool'),el('p',text.join(' · '),'muted small'));
+    }
+  }
+  for(const c of view.routes||[])details.append(el('p',c.up+'首发 '+c.cap+' 抽未出，'+(c.projected?'按独立重构进度预测补完':'在重构补出')+'。参照可在首发上限内提前毕业。','muted small'));
+  if(axes.up?.details?.scoreRange)for(const s of axes.up.details.scenarios||[]){
+    details.append(el('p',s.order.join(' → ')+' · UP '+s.score.toFixed(2)+' 分','muted small'));
+  }
+  if(view.events?.length){
+    const log=el('details',undefined,'four-log');
+    log.append(el('summary','逐次歪六星 · '+view.events.length+' 次'));
+    for(const e of view.events){
+      const identity=e.new?'New':e.overflow?'满潜溢出':e.limited?'重复限定':'常驻';
+      log.append(el('p',e.pool+' #'+e.at+(e.source==='rush'?' 加急':'')+' · '+e.name+'（'+identity+'） · 可 New '+e.kNew+' / 未满潜 '+e.kNonMax+(e.settled?'':' · 尾抽未抵扣'),'small'));
+    }
+    details.append(log);
+  }
+  block.append(details);target.append(block);
+}
+function renderResults(){
+  const r=session.result;$('calculating').hidden=true;$('radar').hidden=false;$('save').disabled=historyDeleting;
+  renderRadarResult(r);renderPlanningHighlights(r.planning);renderPlanning(r.planning);renderScoringScenario();
   const correction=r.interruptionCorrection,notice=$('interruptionNotice');notice.hidden=!correction?.enabled;
   notice.textContent=correction?.enabled?'中断修正已启用 · 排除：'+(correction.excludedBanners||[]).join('、'):'';
   updateResultExport();
 }
 const characterRadarAxes=['characterSix','up','limited','five'];
 const phaseNames={A:'120保底区',B:'无120保底区',C:'加急'};
+const familyNames={debut:'常规',reprint:'重构',celebration:'庆典',standard:'常驻',beginner:'新手',joint:'常规与重构'};
+function rangeText(range){return range.map(x=>x.toFixed(2)).join('–');}
+function appendPoolSummary(target,axes,special){
+  const families=Object.entries(special||{});
+  if(!families.length)return;
+  const details=el('details',undefined,'special-score-details');
+  const summary=el('summary','新池评分明细');
+  details.append(summary);
+  const flags=new Set();
+  for(const [name,item] of families){
+    const label=imageSlots[name]||familyNames[name];
+    if(item.reason){flags.add(label+'待核对');details.append(el('p',label+'未合入，'+item.reason,'warning'));continue;}
+    const a=item.actual,panel=el('section',undefined,'pool-score');
+    const title=el('h4',label),line=el('p',undefined,'pool-metrics');
+    if(Number.isFinite(a.water))title.append(el('span','当前水位 '+a.water));
+    line.append(el('span','主抽 '+a.total),el('span','主池六星 '+a.six));
+    panel.append(title,line);details.append(panel);
+    if(name==='reprint'||name==='celebration'){
+      line.append(el('span','主池 UP '+(a.naturalUp+a.forced)),el('span','另赠 UP '+a.gifts));
+      const rush=el('p',undefined,'pool-metrics');
+      rush.append(el('span','加急 '+a.rush.draws+' 抽'),el('span','加急六星 '+a.rush.six),el('span','加急 UP '+a.rush.up));
+      panel.append(rush);
+      const rewards=[];
+      for(const visit of a.visits||[])for(const at of visit.given||[]){
+        const n=visit.prior+at;
+        if(Number.isFinite(n))rewards.push((name==='reprint'?visit.id+' ':'')+'第 '+n+' 抽'+(name==='celebration'&&n===120?'赠自选':'赠信物'));
+      }
+      if(rewards.length)panel.append(el('p',rewards.join('、'),'muted small'));
+    }
+    if(name==='celebration'&&Number.isFinite(a.effectiveUp))panel.append(el('p','有效 UP '+a.effectiveUp+' 份','small'));
+    if(name==='celebration'&&a.owned?.length===2&&a.owned.every(Number.isFinite)){
+      panel.append(el('p','开池前持有莱万汀 '+a.owned[0]+' 份、洁尔佩塔 '+a.owned[1]+' 份。','muted small'));
+    }
+    const settlement=axes.up?.details?.lines?.find(s=>s.kind===name);
+    if(settlement?.excludedDraws)panel.append(el('p','UP 另有 '+settlement.excludedDraws+' 抽未结算','muted small'));
+    const paid=a.paid??settlement?.paid;
+    if(name==='celebration'&&Number.isFinite(paid)){
+      panel.append(el('p','赠送主抽 '+(a.total-paid)+' 抽 · 实耗 '+paid+' 永久抽','muted small'));
+    }
+    for(const [key,message] of Object.entries(item.errors||{})){
+      flags.add(label+'部分未合入');
+      panel.append(el('p',(axisLabel(key)||label)+'未合入，'+message,'warning'));
+    }
+    if(name==='reprint')for(const s of a.series||[]){
+      const score=Number.isFinite(s.firstUpScore)?s.firstUpScore.toFixed(2)+' 分':s.firstCopy||s.firstUp?'已取得':'待补完 '+s.total+'/120';
+      const info=[s.id,'入场水位 '+s.opening,'首 UP '+score];
+      if(s.inherited120)info.push('跨期保底继承');
+      if(s.availableBatches)info.push('剩余加急 '+s.availableBatches+' 批');
+      panel.append(el('p',info.join(' · '),'muted small'));
+    }
+  }
+  if(axes.up?.details?.projected||axes.up?.details?.comparison?.projected)flags.add('含补完预测');
+  if(axes.up?.details?.scoreRange)flags.add('UP 合分 '+rangeText(axes.up.details.scoreRange));
+  if(flags.size)summary.textContent+=' · '+[...flags].join(' · ');
+  const note=[];
+  if(special.reprint)note.push('复刻池按同名累计，在 30、60、90 抽解锁加急。');
+  if(special.celebration)note.push('庆典自选与信物只计有效 UP。');
+  if(special.standard||special.beginner)note.push('常驻和新手的抽数、出金只计入六星分。');
+  if(note.length)details.append(el('p',note.join(''),'muted small'));
+  target.append(details);
+}
 function axisPreviewRows(key,axis){
   const details=axis?.details;
   const points=value=>Number.isFinite(value)?scoreText(value)+' 分':'—';
   const quantity=value=>Number.isFinite(value)?value.toFixed(2)+' 个':'—';
   if(key==='five')return [['欧非分数',points(axis?.score)],['期望产量',quantity(details?.expectedFive)]];
-  const rows=Object.entries(phaseNames).map(([phase,label])=>{
+  const comparison=scoreComparisonRows(key,axis);
+  if(comparison.length){
+    const rows=[['综合分位',fourValue(axis)],...comparison];
+    if(key==='limited'&&Number.isFinite(details.creditCount))rows.push(['已抵扣歪 New',details.creditCount+' 个']);
+    return rows;
+  }
+  if(details?.metric&&key!=='characterSix'){
+    const rows=[['理论省抽分位',fourValue(axis)],['已结算',details.cost+' 永久抽'],['实际 UP',details.observed+' 份']];
+    if(key==='limited')rows.push(['已抵扣歪 New',details.creditCount+' 个']);
+    if(details.projected)rows.push(['未完成目标','含补完预测']);
+    return rows;
+  }
+  if(details?.method==='four-output-families')return [['欧非分数',fourValue(axis)]];
+  if(!details?.groups&&session?.result?.character?.compatibilityReason)
+    return [['区间评分',points(axis?.score)],['缺少依据',axis?.reason||session.result.character.compatibilityReason]];
+  if(!details?.groups&&session?.result?.character?.fourScores)
+    return [['欧非分数',fourValue(axis)]];
+  const names={...phaseNames};
+  for(const [phase,label] of Object.entries(familyNames))if(details?.groups?.[phase])names[phase]=label;
+  const rows=Object.entries(names).map(([phase,label])=>{
+    const range=details?.groups?.[phase]?.[0]?.scoreRange;
+    if(range)return [label,rangeText(range)+' 分'];
     let weight=0,total=0;
     for(const part of details?.groups?.[phase]||[]){
       if(!Number.isFinite(part.score)||!(part.weight>0))continue;
@@ -1258,7 +1798,7 @@ function axisPreviewRows(key,axis){
 }
 function attachAxisPreview(group,preview,key,axis){
   const show=()=>{
-    preview.replaceChildren(el('strong',labels[key],'loss-popup-title'));
+    preview.replaceChildren(el('strong',axisLabel(key),'loss-popup-title'));
     for(const [label,value] of axisPreviewRows(key,axis)){
       const line=el('span',undefined,'loss-popup-line');
       line.append(el('span',label),el('strong',value));
@@ -1302,22 +1842,27 @@ function drawRadar(axes){
     const[x,y]=point(i,i===0?203:191),anchor=i===0||i===3?'middle':i<3?'start':'end';
     let parent=svg;
     if(characterRadarAxes.includes(key)){
-      parent=add('g',{tabindex:0,role:'group','aria-label':labels[key]+'评分明细',
+      parent=add('g',{tabindex:0,role:'group','aria-label':axisLabel(key)+'评分明细',
         'aria-describedby':preview.id,class:'character-axis-trigger'});
       const left=anchor==='middle'?x-66:anchor==='start'?x-5:x-128;
       add('rect',{x:left,y:y-24,width:133,height:70,rx:6,fill:'transparent',class:'character-axis-hit'},undefined,parent);
       attachAxisPreview(parent,preview,key,axes[key]);
     }
-    add('text',{x,y,fill:color,'font-family':'Microsoft YaHei, sans-serif','font-size':24,'font-weight':700,'text-anchor':anchor},labels[key],parent);
+    add('text',{x,y,fill:color,'font-family':'Microsoft YaHei, sans-serif','font-size':24,'font-weight':700,'text-anchor':anchor},axisLabel(key),parent);
     const isFive=key==='five';
-    add('text',{x,y:y+39,fill:color,'font-family':'Segoe UI, sans-serif','font-size':36,'font-weight':800,'text-anchor':anchor},
-      isFive?fiveDifferenceText(fiveDifference(axes.five)):scoreText(s),parent);
+    const range=axes[key]?.details?.scoreRange;
+    add('text',{x,y:y+39,fill:color,'font-family':'Segoe UI, sans-serif','font-size':range?19:36,'font-weight':800,'text-anchor':anchor},
+      isFive?fiveDifferenceText(fiveDifference(axes.five)):range?rangeText(range):session?.result?.character?.fourScores&&characterRadarAxes.includes(key)&&Number.isFinite(s)?s.toFixed(2):scoreText(s),parent);
   });add('text',{x:331,y:153,fill:'#556d62','font-size':14,'font-weight':700,'font-family':'Segoe UI, sans-serif'},'50');
   if(hypothetical){
     svg.setAttribute('aria-label','假设补到保底后的六维欧非雷达图，非实际抽卡结果');
     add('text',{x:320,y:510,fill:'#a54416','font-family':'Microsoft YaHei, sans-serif','font-size':18,'font-weight':700,'text-anchor':'middle'},'假设补到保底 · 非实际抽卡结果');
   }
   $('radar').replaceChildren(svg,preview);
+  const result=session?.result,scope=scoreScopes.get(result)||'mixed';
+  appendFourSummary($('radar'),result,axes);
+  const special=result?.character?.specialPools;
+  if(scope!=='debut')appendPoolSummary($('radar'),axes,scope==='mixed'?special:special?.[scope]?{[scope]:special[scope]}:null);
 }
 function opportunityValue(row){
   return row.opportunity?.status==='ok'?row.opportunity.value:null;
@@ -1834,7 +2379,7 @@ function updateHistoryControls(){
   for(const node of $('history').querySelectorAll('input'))node.disabled=locked;
   for(const node of $('history').querySelectorAll('button'))node.disabled=locked;
   for(const node of document.querySelectorAll('[data-close-dialog]'))if(node.getAttribute('data-close-dialog')==='historyDialog')node.disabled=historyDeleting||restoring;
-  $('import').disabled=busy||historyDeleting||restoring||scoreSettingPending()||!importFile;$('images').disabled=busy||historyDeleting||restoring||scoreSettingPending();
+  updateImageSlots();
   if(historyDeleting||restoring)$('save').disabled=true;
   updateResultExport();
   renderReviewActions();renderScoringScenario();if(hypothesis)renderHypothesisActivation();

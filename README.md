@@ -25,30 +25,30 @@
 | 页面 | 内容 |
 | --- | --- |
 | [算法总览](docs/ALGORITHMS.md) | 六轴怎么看、计算边界与模块版本 |
-| [角色欧非](docs/CHARACTER_SCORING.md) | 120保底区、无120保底区、加急合分、歪 New 修正与五星校准 |
+| [角色欧非](docs/CHARACTER_SCORING.md) | 常规与重构按同目标合算 UP、图鉴、限定和歪限定，附六星与独立池规则 |
 | [武器欧非](docs/WEAPON_SCORING.md) | 六星武器和当期专武的十池参照、潜能与直赠 |
 | [规划亏损](docs/PLANNING_LOSS.md) | 期望、机会和实际亏损，逐池结算与示例 |
 | [导入与账本](docs/RECORD_FORMAT.md) | 赠品、数据缺项、中断修正与假设保底 |
-| [角色仿真对照](docs/CHARACTER_SCORE_SIMULATION.md) | 24 种抽法、12,288 条合成账本，查看总分、分段、分布和 New 调整 |
+| [历史角色仿真](docs/CHARACTER_SCORE_SIMULATION.md) | v4 的 24 种抽法和 12,288 条合成账本，保留作旧版对照 |
 | [浏览器版说明](docs/BROWSER.md) | 本地计算、记录迁移与构建部署 |
 
 ## 功能
 
-- 截图识别：从限定角色池长截图读取角色池、抽数、头像、加急出货、武库配额及武器汇总。
+- 截图识别支持限定、复刻、庆典、常驻和新手五个角色池入口。限定长图提供武库配额及武器汇总。
 - TXT / JSON 导入：按内容识别已适配的导出格式，自动整理出货、加急、赠品与武器配置。
-- 六维评分：角色六星、当期 UP、限定、角色五星、六星武器、当期专武。
+- 六维评分显示角色六星、当期 UP、图鉴、角色五星、六星武器、当期专武。展开明细可看限定分和两项歪限定分。
 - 记录修正：即时校验、手动补充记录、中断修正、首池信息、单池专武产出及溢出配置。
 - 规划亏损：期望、机会和实际亏损，支持逐池查看、豁免和假设补到保底。
 - 本机历史：保存、重开、批量删除、导出与恢复记录 JSON。
 - 结果图片保留规划亏损与六维欧非的左右布局，可复制到剪贴板或保存为 PNG，也可加上本地设置的昵称水印。
 
-目前常规限定池目录覆盖至“锻砧、行囊与蜜糖／小刻”。复刻、庆典及常驻角色池未纳入常规限定角色评分。
+本地源码的常规限定池目录覆盖至“锻砧、行囊与蜜糖／小刻”。常规、重构（复刻）和辉光庆典共同计算六星、UP 和图鉴分，也可分别筛选。常驻与新手仅参与六星评分。四个可选池不参与规划亏损。
 
 ## 安装与启动
 
 ### Windows 便携版
 
-下载 [Windows x64 便携版 v0.3.0](https://github.com/shixincro/endfield-gacha-rating/releases/download/v0.3.0/EndfieldGacha-Windows-x64-v0.3.0.zip)，完整解压后双击“启动抽卡工具.cmd”。包内已包含 Python、Node.js 和 OCR 模型，不需要另外安装。版本说明和校验文件见 [v0.3.0 Release](https://github.com/shixincro/endfield-gacha-rating/releases/tag/v0.3.0)。
+下载 [Windows x64 便携版 v0.4.0](https://github.com/shixincro/endfield-gacha-rating/releases/download/v0.4.0/EndfieldGacha-Windows-x64-v0.4.0.zip)，完整解压后双击“启动抽卡工具.cmd”。包内已包含 Python、Node.js 和 OCR 模型，不需要另外安装。版本说明和校验文件见 [v0.4.0 Release](https://github.com/shixincro/endfield-gacha-rating/releases/tag/v0.4.0)。
 
 首次启动会联网准备头像素材，之后可离线使用。若下载暂时失败，可先导入 TXT / JSON，联网后运行“下载头像素材.cmd”。停止后台服务请双击“停止抽卡工具.cmd”。
 
@@ -81,14 +81,15 @@ py -3.12 -m venv .venv
 
 ## 使用
 
-1. 首页每次选择或拖入一个截图、TXT 或 JSON 文件，点击“开始导入”。截图请使用限定角色池长截图。
-2. 用“限定池识别结果”修正角色信息，用“武器修正”填写武器配置。红色入口表示存在待处理矛盾，绿色表示记录自洽。
+1. 首页默认打开“截图导入”。限定池长图必选，请保留顶部汇总和全部明细。复刻池、辉光庆典池、常驻池、新手池按需添加。每个入口可点击或拖入一张图，选择顺序不限。点击“开始导入”，多图先核对账号和各池抽数。导入记录文件时，切到“TXT / JSON”单独选择一个文件。
+2. 用“限定池识别结果”或“角色池识别结果”核对角色，用“武器修正”填写武器配置。庆典额外赠送的主抽可以按额度或具体位置填写。加急十连和固定赠礼单独计算。
 3. 截图外的记忆记录通过“手动补充记录”追加。截图中的“已垫”是原记录推算值，补充后会重新计算相连卡池的水位。
-4. 在六维雷达图查看评分，悬停角色轴可看明细。用“设置昵称”添加水印，留空可清除。“复制图片”可直接粘贴，“保存图片”下载同一张 PNG，“保存记录JSON”用于备份和恢复记录。
+4. 在雷达图下方展开“查看期望差值与抽数明细”，或悬停角色评分。六星比较每金均抽，UP 比较永久抽消耗，图鉴比较折算后的期望。“六星均抽明细”按池列出主抽、加急、计分抽数和六星数。“新池评分明细”可核对复刻保底、庆典赠礼、常驻与新手记录。切换角色范围会同步更新明细。
+5. 用“设置昵称”添加水印，留空可清除。“复制图片”可直接粘贴，“保存图片”下载同一张 PNG，“保存记录JSON”用于备份和恢复记录。
 
 记录丢失时，可在“限定池识别结果 → 中断修正”排除缺失卡池，并在恢复点补充六星图鉴与起始水位。补充六星只更新持有图鉴，不增加抽数或出货数；图鉴补齐后勾选“此处六星图鉴已补全”。补充水位只用于欧非，亏损估值仍按中断后的零水位计算。
 
-首页和“本机历史记录”中的“导入 TXT / JSON”均可导入第三方记录或恢复本工具的备份。可以先导入 [`examples/demo-session.json`](examples/demo-session.json) 体验功能，它是人工构造的演示数据。复刻池和辉光庆典作为辅助记录保存，暂不参与评分；仅含这类池的文件也能保存。
+首页和“本机历史记录”中的“导入 TXT / JSON”均可导入第三方记录或恢复本工具的备份。可以先导入 [`examples/demo-session.json`](examples/demo-session.json) 体验功能，它是人工构造的演示数据。起点、身份、顺序或加急批次待核对的新池记录可保留，评分明细会说明未合入的原因。
 
 目前适配批次 TXT、按时间戳分组的 JSON（裸对象或 `info/data` 包装）、`data.list` 接口导出、`internal_json_v3`（含 generator）、EndUID 分组 JSON，以及 Endfield Gacha（bhaoo）的本机记录和 WebDAV 单账号备份。扩展名不决定格式，例如正文是 JSON 的 TXT 也能读取。本工具的 `gacha-rating-session-v1` 单人记录与 `gacha-rating-collection-v1` 合集仍可恢复。
 
@@ -122,7 +123,7 @@ Endfield Gacha 用户可在原工具的数据目录中选择 `userData/gachaData
 ```text
 tools/gacha_rating_app/      本地服务、网页、账本校验、角色评分与规划
 tools/gacha_ocr_prototype/   OCR、头像定位和匹配、素材清单
-tools/character_abc_score/  角色六星、当期 UP 和限定评分
+tools/character_abc_score/  角色四分、六星及跨池评分
 tools/character_five_score/ 五星评分与冻结校准参数
 tools/weapon_score_v2/      武器 DP 与评分
 browser/                    浏览器 Worker、IndexedDB、武器 JS、Python/OCR 桥

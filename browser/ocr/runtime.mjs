@@ -65,7 +65,7 @@ export async function createBrowserOCR(pyodide, {
   }
 
   return {
-    async recognize({name, bytes, id}) {
+    async recognize({name, bytes, id, slot='debut'}) {
       if (running) throw new Error('正在识别上一张图片，请稍候。');
       if (!/^[a-f0-9]{32}$/i.test(id ?? '')) throw new Error('无效的图片记录编号。');
       const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -93,7 +93,9 @@ export async function createBrowserOCR(pyodide, {
           pyodide.runPython('_browser_ocr.finish_tile()');
         }
         onProgress('正在核对卡池和角色头像…');
-        const result = JSON.parse(pyodide.runPython('_browser_ocr.finish()'));
+        pyodide.globals.set('_ocr_slot',slot);
+        const result = JSON.parse(pyodide.runPython('_browser_ocr.finish(_ocr_slot)'));
+        if(result.error)throw Object.assign(new Error(result.error),{code:result.code});
         result.files = result.files.map(path => ({
           path, mime: /\.png$/i.test(path) ? 'image/png' : /\.webp$/i.test(path) ? 'image/webp' : 'image/jpeg',
           bytes:pyodide.FS.readFile(path),
@@ -102,6 +104,7 @@ export async function createBrowserOCR(pyodide, {
         return result;
       } finally {
         running = false;
+        pyodide.globals.delete('_ocr_slot');
         pyodide.runPython('_browser_ocr.reset()');
         pyodide.globals.delete('_ocr_source');
         pyodide.globals.delete('_ocr_output');

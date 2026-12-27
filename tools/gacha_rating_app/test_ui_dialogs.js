@@ -29,6 +29,7 @@ class Element {
   get textContent() {return this._text + this.children.map(c => c.textContent ?? String(c)).join('');}
   append(...items) {for (const item of items) {const child = typeof item === 'string' ? Object.assign(new Element('#text'), {_text: item}) : item; if (!child) continue; child.parentNode = this; this.children.push(child);}}
   appendChild(child) {this.append(child); return child;}
+  prepend(...items) {const prior=this.children;this.children=[];this.append(...items,...prior);}
   replaceChildren(...items) {this._text = ''; this.children = []; this.append(...items);}
   setAttribute(key, value) {
     this.attributes[key] = String(value);
@@ -913,6 +914,88 @@ async function main() {
     assert.equal(radarScore(radar,'角色五星'),'多 0.8 个');
   });
 
+  await test('radar and expanded details read the current three axes, keeping catalog distinct from limited',async()=>{
+    const h=harness(),s=record('joint-comparison');await tick();
+    const axis=(metric,score,actual,expected,extra={})=>({score,status:'scored',
+      details:{comparison:{metric,actual,expected,delta:expected-actual,...extra}}});
+    const view=n=>({
+      lines:[{kind:'debut',main:400,rush:20,paid:380,cost:380,water:5,observed:6,excludedDraws:0}],
+      up:axis('up',n,100,100+n),catalog:axis('catalog',n,100,100-n),
+      characterSix:axis('six',n,20,20+n,{six:10}),limited:axis('limited',99,1,1000)
+    });
+    s.result.axes={...scoredAxes(),up:axis('up',70,380,379.36),limited:axis('catalog',65,380,362.11,{referencePaid:379.36,rawDelta:-.64}),
+      characterSix:axis('six',60,38,37.95,{six:10,fixed:249})};
+    s.result.axes.five.details.comparison={metric:'up',actual:1,expected:123,delta:122};
+    s.result.character={fourScores:{views:{mixed:view(1),debut:view(2),reprint:view(3)}}};
+    h.ctx.loadSession(s);
+    const radar=h.nodes.radar;
+    const check=(key,heading,text)=>{
+      const detail=radar.querySelector('[data-axis="'+key+'"]');
+      assert(detail?.textContent.includes(text),detail?.textContent);
+      const trigger=radar.querySelectorAll('g').find(n=>n.getAttribute('aria-label')===heading+'评分明细');
+      trigger.onmouseenter();
+      const preview=radar.querySelector('#characterAxisPreview');
+      assert(preview.textContent.includes(text),preview.textContent);
+      trigger.onmouseleave();
+    };
+    const mixed=()=>{
+      assert.equal(radar.querySelectorAll('.score-comparison').length,3);
+      check('up','当期UP','比期望多用 0.64 抽');
+      check('characterSix','角色六星','比期望多用 0.05 抽／六星');
+      check('limited','图鉴','比折算期望多用 17.89 抽');
+      const detail=radar.querySelector('.four-details').textContent;
+      assert(detail.includes('折算期望362.11 抽')&&detail.includes('249 抽'));
+      assert.equal(detail.match(/差值比/g).length,3);
+      assert(!/999\.00|122\.00|权重|另含庆典|undefined|NaN/.test(detail));
+    };
+    mixed();
+    radar.querySelector('.four-details').open=true;
+    for(const [scope,n]of [['仅常规',2],['仅重构',3]]){
+      findButton(radar,scope).click();
+      assert(radar.querySelector('.four-details').open);
+      assert.equal(radarScore(radar,'图鉴'),n.toFixed(2));
+      check('up','当期UP','比期望少用 '+n+'.00 抽');
+      check('characterSix','角色六星','比期望少用 '+n+'.00 抽／六星');
+      check('limited','图鉴','比折算期望多用 '+n+'.00 抽');
+      assert(!radar.querySelector('.four-details').textContent.includes('249 抽'));
+    }
+    findButton(radar,'混算').click();mixed();
+  });
+  await test('predictions, conditional means, empty outputs and ranges respect comparison precision',async()=>{
+    const h=harness();await tick();
+    const rows=(data,key='up')=>Object.fromEntries(h.ctx.scoreComparisonRows(key,{details:{comparison:{metric:'up',...data}}}));
+    const forecast={observed:80,actual:null,actualRange:[90,130],expected:100,delta:null,deltaRange:[-30,10],projected:true};
+    const projected=rows(forecast);
+    assert.equal(projected['结算范围'],'含补完预测');
+    assert.equal(projected['当前已花'],'80.00 抽');
+    assert.equal(projected['预计补齐后'],'90.00–130.00 抽');
+    assert.equal(projected['差值'],'比期望多用 30.00 抽 ～ 比期望少用 10.00 抽');
+    assert.equal(rows({...forecast,actualRange:[110,130],deltaRange:[-30,-10]})['差值'],'比期望多用 10.00–30.00 抽');
+    assert.equal(rows({...forecast,actualRange:[70,90],deltaRange:[10,30]})['差值'],'比期望少用 10.00–30.00 抽');
+    assert.equal(rows({actual:10.006,expected:10.004,delta:-.002})['差值'],'与期望持平');
+    const zero=rows({metric:'six',actual:null,expected:42.123,six:0,delta:null,conditional:true},'characterSix');
+    assert.equal(zero['实际均抽'],'尚未出六星');
+    assert.equal(zero['期望均抽'],'42.12 抽／六星');
+    assert.equal(zero['参照范围'],'期望按至少出一金计算');
+    assert(!('差值' in zero));
+    assert.equal(rows({actual:0,expected:1,delta:1})['实际消耗'],'0.00 抽');
+    assert.equal(rows({actual:null,expected:null,delta:null})['实际消耗'],'—');
+    assert.equal(h.ctx.scoreComparisonRows('up',{}).length,0);
+    assert.equal(h.ctx.scoreComparisonRows('limited',{details:{comparison:{metric:'limited'}}}).length,0);
+    assert.equal(h.ctx.scoreComparisonRows('five',{details:{comparison:{metric:'up'}}}).length,0);
+  });
+  await test('a fixed-only history renders its six-star comparison without paid target lines or invented deltas',async()=>{
+    const h=harness(),s=record('fixed-only');await tick();
+    s.result.axes={...scoredAxes(),characterSix:{score:8,status:'scored',
+      details:{comparison:{metric:'six',actual:null,expected:39,six:0,conditional:true}}}};
+    s.result.character={fourScores:{views:{mixed:{}}}};
+    h.ctx.loadSession(s);
+    const detail=h.nodes.radar.querySelector('.four-details');
+    assert.equal(detail.querySelectorAll('.score-comparison').length,1);
+    const six=detail.querySelector('.score-comparison').textContent;
+    assert(six.includes('尚未出六星')&&six.includes('39.00 抽／六星'));
+    assert(!six.includes('差值')&&!/undefined|NaN|Infinity/.test(detail.textContent));
+  });
   await test('missing or invalid five-star data does not suppress the five-axis title or remove its radar axis', async () => {
     const h = harness(); await tick();
     for (const missing of [undefined, null, {score: null, status: 'invalid'}, {score: 'bad', status: 'invalid'}]) {
@@ -1862,8 +1945,10 @@ async function main() {
     assert.deepEqual(h.state(),before);
   });
   await test('home picker and dropzone accept TXT and JSON and use the text adapter',async()=>{
-    const accept=html.match(/id="images"[^>]*accept="([^"]+)"/)[1].split(',');
-    assert(accept.includes('.txt')&&accept.includes('.json')&&accept.includes('.png'));
+    const accept=html.match(/id="homeRecordFile"[^>]*accept="([^"]+)"/)[1].split(',');
+    const imageTypes=html.match(/id="images"[^>]*accept="([^"]+)"/)[1].split(',');
+    assert(accept.includes('.txt')&&accept.includes('.json')&&!accept.includes('.png'));
+    assert(imageTypes.includes('.png')&&!imageTypes.includes('.txt')&&!imageTypes.includes('.json'));
     for(const name of ['from-picker.TXT','from-drop.json']){
       const h=await loaded(),before=h.state(),file={name,size:100,text:async()=>'\uFEFF{"synthetic":true}'};
       if(name.endsWith('.json'))h.nodes.dropzone.ondrop({preventDefault(){},dataTransfer:{files:[file]}});
@@ -1887,10 +1972,62 @@ async function main() {
     request.resolve({...saved,id:'restored-home'});await importing;
     assert.equal(h.state().id,'restored-home');
   });
+  await test('each screenshot slot accepts a drop, but only the limited image unlocks import',async()=>{
+    const h=await loaded(),slots=h.nodes.poolSlots.children;
+    const drop=(i,data)=>slots[i].ondrop({preventDefault(){},stopPropagation(){},dataTransfer:{files:[{name:data+'.png',size:4,data}]}});
+    for(const i of [4,2,1,3])drop(i,'file'+i);
+    assert(h.nodes.import.disabled);assert.match(h.nodes.poolHint.textContent,/还需选择限定池/);
+    assert.equal(h.nodes.fileCount.textContent,'已选 4 张');
+    await h.nodes.import.onclick();assert(!h.requests.some(r=>r.url==='/api/import'));
+    drop(0,'file0');assert(!h.nodes.import.disabled);assert(h.nodes.poolHint.hidden);
+    slots[0].querySelector('button').click();
+    assert(h.nodes.import.disabled);assert(slots[0].classList.contains('missing'));
+    assert.equal(h.nodes.fileCount.textContent,'已选 4 张');
+    drop(0,'replaced');drop(2,'new-event');
+    h.replies.set('/api/import',{id:'five'});h.replies.set('/api/jobs/five',{status:'done',session:record('five')});
+    await h.nodes.import.click();await tick();
+    const req=h.requests.find(r=>r.url==='/api/import');
+    assert.deepEqual(req.body.files.map(f=>f.slot),['debut','reprint','celebration','standard','beginner']);
+    assert.deepEqual(req.body.files.map(f=>f.data),['replaced','file1','new-event','file3','file4']);
+    assert.equal(h.state().id,'five');assert(h.nodes.import.disabled);
+    assert(slots.every(s=>!s.classList.contains('filled')));
+  });
+  await test('record mode does not consume or submit pending screenshots, and vice versa',async()=>{
+    const h=await loaded(),file={name:'saved.txt',size:8,text:async()=>'test'};
+    h.ctx.selected([{name:'main.png',data:'main',size:1}]);
+    h.nodes.useRecord.click();assert(h.nodes.screenshotPanel.hidden);assert(h.nodes.import.disabled);
+    assert(!h.nodes.images.required);assert(!h.nodes.recordPanel.hidden);
+    h.nodes.homeRecordFile.onchange({target:{files:[file]}});
+    assert(!h.nodes.import.disabled);assert.equal(h.nodes.selection.textContent,file.name);
+    h.nodes.useScreenshots.click();assert(h.nodes.recordPanel.hidden);assert(h.nodes.images.required);
+    h.replies.set('/api/import',{id:'one'});h.replies.set('/api/jobs/one',{status:'done',session:record('one')});
+    await h.nodes.import.click();await tick();
+    assert.equal(h.requests.find(r=>r.url==='/api/import').body.files.length,1);
+    assert(!h.requests.some(r=>r.url==='/api/records/import'));
+    h.nodes.useRecord.click();assert.equal(h.nodes.selection.textContent,file.name);assert(!h.nodes.import.disabled);
+    h.nodes.clearRecord.click();assert(h.nodes.import.disabled);
+    h.ctx.selected([{name:'only.png',size:1}],'reprint');assert(h.nodes.import.disabled);
+    h.nodes.useRecord.click();h.nodes.homeRecordFile.onchange({target:{files:[file]}});
+    h.replies.set('/api/records/import',record('text'));
+    await h.nodes.import.click();await tick();
+    assert.equal(h.state().id,'text');assert(h.nodes.import.disabled);
+    h.nodes.useScreenshots.click();assert.equal(h.nodes.fileCount.textContent,'已选 1 张');assert(h.nodes.import.disabled);
+  });
+  await test('duplicate screenshot bytes in different slots are rejected before OCR',async()=>{
+    const h=await loaded(),before=h.state();
+    h.ctx.selected([{name:'one.png',size:2,data:'AA=='}]);
+    h.ctx.selected([{name:'two.png',size:2,data:'AA=='}],'standard');
+    await h.nodes.import.click();await tick();
+    assert.match(h.nodes.error.textContent,/限定池和常驻池选了同一张截图/);
+    assert(!h.requests.some(r=>r.url==='/api/import'));assert.deepEqual(h.state(),before);
+    assert.equal(h.nodes.fileCount.textContent,'已选 2 张');assert(!h.nodes.import.disabled);
+  });
   await test('a multi-file drop clears the previous selection without uploading either file',async()=>{
     const h=await loaded(),before=h.state();
     assert(!html.match(/<input id="images"[^>]*\bmultiple\b/));
-    assert(html.includes('请导入限定角色池长截图，其他池暂不支持视图'));
+    assert(html.includes('限定池必选'));
+    assert.equal(h.nodes.poolSlots.children.length,5);
+    assert.deepEqual(h.nodes.poolSlots.children.map(row=>row.dataset.slot),['debut','reprint','celebration','standard','beginner']);
     h.ctx.selected([{name:'previous.png',size:10}]);
     h.nodes.images.value='previous.png';
     h.nodes.dropzone.ondrop({preventDefault(){},dataTransfer:{files:[

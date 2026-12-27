@@ -2,14 +2,14 @@
 
 **算法总览** · [角色欧非](CHARACTER_SCORING.md) · [武器欧非](WEAPON_SCORING.md) · [规划亏损](PLANNING_LOSS.md) · [导入与账本](RECORD_FORMAT.md) · [角色仿真对照](CHARACTER_SCORE_SIMULATION.md)
 
-六维欧非分别给出角色六星、当期 UP、限定、角色五星、六星武器和当期专武的分数。每轴有自己的参照，越接近 100 表示在该参照下越有利。工具不把六轴相加或取平均。规划亏损另以永久抽为单位展示。
+六维欧非分别给出角色六星、当期 UP、图鉴、角色五星、六星武器和当期专武的分数。每轴有自己的参照，越接近 100 表示在该参照下越有利。工具不把六轴相加或取平均。规划亏损另以永久抽为单位展示。
 
 | 读哪一页 | 当前实现 |
 | --- | --- |
-| [角色欧非](CHARACTER_SCORING.md) | 六星、UP 和限定按 120 保底区、无 120 保底区与加急分别计分，再按各轴实出有效产量合分。限定另算歪 New。五星沿用武库配额反推、冻结基准和正态校准。 |
+| [角色欧非](CHARACTER_SCORING.md) | 常规、重构和庆典独立计保底，共享图鉴。六星比较综合每金均抽，UP 和图鉴比较同目标消耗。三项提供期望差值。常驻和新手只进六星。 |
 | [武器欧非](WEAPON_SCORING.md) | 未填潜能时比较固定十池的产出率分布。填写潜能后按实得份数构造参照，用终止矩和正态近似计分。 |
 | [规划亏损](PLANNING_LOSS.md) | 分别计算期望亏损、机会亏损和实际亏损。三项的参照停点与资源口径各有定义。 |
-| [角色仿真对照](CHARACTER_SCORE_SIMULATION.md) | 24 种抽法、12,288 条合成账本。对照三轴总分、A/B/C 分段、尾部占比和歪 New 修正。 |
+| [历史角色仿真](CHARACTER_SCORE_SIMULATION.md) | `character-abc-flat-v4-new-weight` 的 24 种抽法、12,288 条合成账本。A/B/C 分段与旧歪 New 修正只作历史对照。 |
 | [导入与账本](RECORD_FORMAT.md) | 看哪些数据进入评分，以及漏导、中断、补水位、补图鉴和假设保底如何处理。 |
 
 ## 怎样读分数
@@ -24,7 +24,7 @@
 
 | 模块 | 版本 |
 | --- | --- |
-| 角色六星、UP、限定 | `character-abc-flat-v6-effective-output-weight` |
+| 角色六星、UP、图鉴和明细 | `character-four-v8-joint-six-mean-v1` |
 | 角色五星 | `five-flat-v1` |
 | 武器输入与路由 | `weapon-potential-table-loss-v2-20261104` |
 | 武器潜能模型 | `weapon-result-profile-gift-inclusive-normal-1.0` |

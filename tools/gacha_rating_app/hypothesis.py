@@ -111,6 +111,10 @@ def preview_hypothesis(documents, ledger, pool_id, mode, *, choices=None, additi
                 raise ValueError('前置六星若已获得当期UP，首UP120保底就会解除；不能同时假设先UP再首UP120。')
             raise ValueError(f"请为第{event['at']}抽选择本计划允许的六星角色。")
         event['character'] = selected
+    # The preview and the saved scenario must use the same auxiliary facts.
+    # The hypothetical extension changes only the selected ordinary banner.
+    from special_records import special_scoring_view
+    baseline = special_scoring_view(documents, baseline)
     before = score_ledger(baseline, actual_character=actual_character)
     # The prepared view no longer contains excluded pools. Preserve the scope
     # audit derived from the original ledger, not from a twice-filtered view.
@@ -118,6 +122,14 @@ def preview_hypothesis(documents, ledger, pool_id, mode, *, choices=None, additi
     simulated = copy.deepcopy(baseline)
     character = simulated['character']
     pool = next(row for row in character['pools'] if row['id'] == pool_id)
+    # A simulated hit is later than every recorded draw, including interleaved
+    # reruns and the celebration. Keep this clock in the disposable view only.
+    clock = pool.get('mainSeq')
+    if isinstance(clock, list) and len(clock) == plan['fromTotal'] and clock:
+        latest = max((r['sequence'] for doc in documents for r in doc.get('sourceRows', [])
+                      if r.get('kind') == 'character' and _integer(r.get('sequence'), 1)),
+                     default=clock[-1])
+        clock.extend(range(latest + 1, latest + plan['addedDraws'] + 1))
     pool['total'] = plan['toTotal']
     pool['tail'] = pool['localTail'] = 0
     pool['ended'] = True

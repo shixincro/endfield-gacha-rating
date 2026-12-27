@@ -332,7 +332,7 @@ function upFailedCost(wait, horizon) {
 module.exports = {
   VERSION: 'character-result-integer-cost-v1-20261019',
   ORDINARY_SIX_MEAN, C6, CUP, CL, MAX_WIDTH,
-  distribution, point, sumMass, convolve, convolveMany, midTail,
+  distribution, point, sumMass, convolve, convolveMany, midTail, fft,
   sixWait, sixCost, limitedCost, identityCost, rushCountCost, rushLimitedCost,
   upWait, upCompletedCost, upFailedCost,
 };

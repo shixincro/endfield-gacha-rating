@@ -133,10 +133,11 @@ class InitialHistoryFlowTests(unittest.TestCase):
         ], owned=[])
         result = self.score_without_mutation(data)
         self.assertIsNone(result['character']['counts']['offNew'])
-        identities = result['axes']['limited']['details']['identities']
-        second = next(row for row in identities if row['pool'] == 'opening-test-10')
-        self.assertEqual(second['missing'], 0)
-        self.assertEqual(second['weight'], 1)
+        four = result['character']['fourScores']
+        self.assertTrue(four['partial'])
+        second = next(e for e in four['views']['mixed']['events'] if e['id']=='opening-test-10')
+        self.assertTrue(second['new'])
+        self.assertIn('New 与溢出按当前已导入流水判定',result['warnings'])
         self.assertEqual(result['axes']['characterSix']['details']['excludedOpeningSegments'], [])
         row = result['planning']['pools'][1]
         self.assertEqual(row['status'], 'ok')
@@ -152,10 +153,9 @@ class InitialHistoryFlowTests(unittest.TestCase):
         data['character']['completeHistory'] = True
         result = self.score_without_mutation(data)
         self.assertEqual(result['character']['counts']['offNew'], 1)
-        self.assertEqual(result['character']['actual']['byAxis']['limited']['A']['limited'], 2)
-        adjustment = result['axes']['limited']['details']['newAdjustment']
-        self.assertEqual(adjustment['observed'], 1)
-        self.assertEqual(adjustment['status'], 'scored')
+        self.assertEqual(result['axes']['limited']['details']['creditCount'], 1)
+        self.assertEqual(result['axes']['limited']['status'], 'scored')
+        self.assertFalse(result['character']['fourScores']['partial'])
         row = result['planning']['pools'][1]
         self.assertEqual(row['status'], 'ok')
         self.assertEqual(row['anchor']['kind'], 'new-limited')

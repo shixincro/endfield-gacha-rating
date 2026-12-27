@@ -124,10 +124,10 @@ class InterruptionProjectionTests(unittest.TestCase):
         self.assertEqual(result['character']['counts'], baseline['character']['counts'])
         for key in ('characterSix', 'up'):
             self.assertNotEqual(result['axes'][key]['score'], baseline['axes'][key]['score'])
-        self.assertEqual(result['character']['actual']['byAxis']['up'],
-                         baseline['character']['actual']['byAxis']['up'])
-        self.assertNotEqual(result['axes']['up']['details']['groups']['A'][0]['score'],
-                            baseline['axes']['up']['details']['groups']['A'][0]['score'])
+        for field in ('main', 'paid', 'up', 'six'):
+            self.assertEqual(result['character']['actual'][field], baseline['character']['actual'][field])
+        self.assertEqual(result['character']['actual']['pools'][1]['opening'], 15)
+        self.assertEqual(baseline['character']['actual']['pools'][1]['opening'], 0)
         # A contradictory luck-only override must not suppress resource quotes.
         data['character']['interruptionCorrection']['resumeInfo']['8']['initialPity'] = 40
         result = score_ledger(revalidate_current_ledger(documents(), data))
@@ -143,10 +143,12 @@ class InterruptionProjectionTests(unittest.TestCase):
             '8': {'ownedSixStars': ['诀'], 'catalogComplete': False}}
         partial = score_ledger(data)
         self.assertEqual(partial['planning']['pools'][1]['opportunity'], expected_opportunity)
-        self.assertEqual(partial['axes']['limited']['details']['identities'][-1]['weight'], 1)
+        self.assertTrue(partial['character']['fourScores']['partial'])
+        self.assertTrue(partial['character']['fourScores']['views']['mixed']['events'][-1]['new'])
         data['character']['interruptionCorrection']['resumeInfo']['8']['catalogComplete'] = True
         result = score_ledger(data)
-        self.assertEqual(result['axes']['limited']['details']['identities'][-1]['weight'], 2)
+        self.assertTrue(result['character']['fourScores']['views']['mixed']['events'][-1]['new'])
+        self.assertEqual(result['axes']['limited']['details']['creditCount'], 1)
         for key in ('main', 'total', 'six', 'up', 'quota'):
             self.assertEqual(result['character']['counts'][key], baseline['character']['counts'][key])
         for key in ('characterSix', 'up'):
@@ -154,7 +156,7 @@ class InterruptionProjectionTests(unittest.TestCase):
         self.assertEqual(result['axes']['five']['score'], baseline['axes']['five']['score'])
         data['character']['pools'][1]['events'][0]['character'] = '弭弗'
         retained = score_ledger(data)
-        self.assertEqual(retained['axes']['limited']['details']['identities'][-1]['weight'], 1)
+        self.assertFalse(retained['character']['fourScores']['views']['mixed']['events'][-1]['new'])
 
     def test_full_catalog_does_not_change_the_opportunity_quote(self):
         data = ledger([pool(6, 10, [(10, '弭弗')]), pool(8, 20)])
@@ -197,10 +199,11 @@ class InterruptionFlowTests(unittest.TestCase):
         self.assertEqual(fixed['character']['pools'][1]['initialPity'], 30)
         result = score_ledger(fixed)
         self.assertIsNotNone(result['axes']['up']['score'])
-        self.assertEqual(result['character']['actual']['byAxis']['up']['A']['up'], 1)
-        completed = result['axes']['up']['details']['groups']['A'][0]['details']
-        self.assertEqual(completed['pools'], ['pool-8'])
-        self.assertEqual(completed['includedUnfinishedPools'], ['pool-6'])
+        self.assertEqual(result['character']['actual']['up'], 1)
+        mixed = result['character']['fourScores']['views']['mixed']
+        self.assertEqual([item['up'] for item in mixed['routes']], ['弭弗'])
+        self.assertEqual(mixed['routes'][0]['cap'],30)
+        self.assertTrue(mixed['up']['details']['projected'])
         fixed['character']['interruptionCorrection']['excludedIndices'] = []
         restored = revalidate_current_ledger(documents(), fixed)
         self.assertTrue(any(i['code']=='six_wait_exceeds_80' for i in restored['character']['pools'][1]['issues']))

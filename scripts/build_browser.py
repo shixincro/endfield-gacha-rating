@@ -11,7 +11,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 CORE_FILES = {
-    'gacha_rating_app':['importer.py','record_import.py','structured_export.py','service.py','planning.py',
+    'gacha_rating_app':['importer.py','record_import.py','special_records.py','special_screenshot.py','structured_export.py','service.py','planning.py',
         'opportunity.py','actual_loss.py','hypothesis.py','history_interruption.py','weapon_scoring.py',
         'water_values.json','character_up_reference.json','character_score.js'],
     'weapon_score_v2':['scorer.py','ten_pool_reference.py','potential_profile_score.py','average_inference.py'],
@@ -49,6 +49,9 @@ def character_bundle():
         modules[key] = re.sub(r"require\(['\"]([^'\"]+)['\"]\)",dependency,source)
         return key
     entry = add(ROOT/'tools/gacha_rating_app/character_score.js')
+    for module in ('four_expectation', 'six_joint', 'celebration_joint'):
+        if 'character_abc_score/'+module+'.js' not in modules:
+            raise ValueError('Missing character scoring dependency: '+module)
     definitions=',\n'.join(json.dumps(key)+':function(module,exports,__require){\n'+value+'\n}' for key,value in modules.items())
     return ('// Generated from the same source used by the desktop app.\nconst modules={'+definitions+'};\n'
             'const cache={};function __require(id){if(cache[id])return cache[id].exports;'

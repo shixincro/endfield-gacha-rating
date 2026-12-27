@@ -151,7 +151,7 @@ class BrowserOCR:
         self.tile_index += 1
         self.tile = self.crops = self.tensor = None
 
-    def finish(self):
+    def finish(self, slot='debut'):
         import importer
         recognize = importer._prototype()
         rows = sorted(self.rows, key=lambda row:(row['y'],row['x']))
@@ -161,7 +161,9 @@ class BrowserOCR:
         recognize.ocr_tiles = lambda engine, image: rows
         ocr_seconds = time.perf_counter()-self.started
         try:
-            document = importer.analyze_image(self.source, self.output, engine=object())
+            document = importer.analyze_image(self.source, self.output, engine=object(), slot=slot)
+        except importer.ScreenshotImportError as exc:
+            return json.dumps({'error': str(exc), 'code': exc.code}, ensure_ascii=False)
         finally:
             recognize.ocr_tiles = original_tiles
         document['timing'].update(ocr_seconds=ocr_seconds,

@@ -17,6 +17,7 @@ import time
 import uuid
 
 from importer import BANNERS, CHAR_AXES, WEAPON_AXES, RECOGNITION_VERSION, build_ledger
+from special_records import CELEBRATION_FIELDS, RERUNS, declared_group, family, series_name
 
 MAX_ROWS = 100000
 BATCH_TXT_ENTRY = re.compile(r'(.*?)-([2-5])-([01])(?:-([01]))?')
@@ -77,8 +78,8 @@ def _unknown_name(value):
 
 
 def _character_scope(definition, group):
-    """Rerun and celebration records remain auxiliary, even with a reused name."""
-    source_group = definition.get('sourceGroup')
+    """Keep independent character families outside the regular banner ledger."""
+    source_group = declared_group(definition)
     if source_group == 'E_CharacterGachaPoolType_Rerun':
         return 'auxiliary-reprint'
     if source_group == 'E_CharacterGachaPoolType_Joint':
@@ -92,7 +93,7 @@ def _character_scope(definition, group):
         values.extend(str(item.get(key, '')) for key in
                       ('poolName', 'poolType', 'sourcePoolType', 'sourcePoolTypeRequest', 'sourceGroup'))
     text = ' '.join(values).lower()
-    if ('复刻' in text or 'rerun' in text or 'reprint' in text or definition['name'] == '绚丽异彩'
+    if ('复刻' in text or 'rerun' in text or 'reprint' in text or series_name(definition['name']) in RERUNS
             or any(item.get('isRerun') is True or item.get('isReprint') is True for item in metadata)):
         return 'auxiliary-reprint'
     if ('庆典' in text or 'celebration' in text
@@ -131,8 +132,14 @@ def _parse_batch(data):
         if sequence is not None and sequence < len(entries):
             raise ValueError('批次末序号小于批次条目数。')
         pid = str(batch.get('pi') or banner)
-        definitions.setdefault(pid, {'name': banner, 'kind': kind, 'id':pid,
-                                     'sourcePoolType':batch.get('ci')})
+        definition = definitions.setdefault(pid, {'name': banner, 'kind': kind, 'id':pid,
+                                                  'sourcePoolType':batch.get('ci')})
+        if banner == '辉光庆典':
+            for key in CELEBRATION_FIELDS:
+                if batch.get(key) is not None:
+                    if key in definition and definition[key] != batch[key]:
+                        raise ValueError('庆典赠送主抽信息冲突。')
+                    definition[key] = batch[key]
         for index, entry in enumerate(entries):
             if not isinstance(entry, list) or len(entry) not in (3, 4):
                 raise ValueError(f'{banner}的批次条目应有3或4列。')
@@ -255,12 +262,15 @@ def _parse_api(data, enduid=False):
         banner = raw.get('poolName')
         definitions.setdefault(pid, {'name': banner, 'kind': kind, 'id':pid, 'sourceGroup':group,
                                      'sourcePoolType':raw.get('sourcePoolType') or raw.get('poolType')})
-        if raw.get('kind') not in (None, 'draw', 'gift_intel_book'):
+        reward = kind == 'character' and raw.get('kind') in ('gift_char_token', 'gift_char', 'gift') and (
+            banner == '辉光庆典' or isinstance(banner, str) and series_name(banner) in RERUNS)
+        if raw.get('kind') not in (None, 'draw', 'gift_intel_book') and not reward:
             raise UnsupportedRecordFormat()
         rows.append(_base_row(kind, banner, raw.get('weaponName') if kind == 'weapon' else raw.get('charName') or raw.get('nameText'),
-            raw.get('rarity'), raw.get('isFree', False), raw, poolId=pid,
+            raw.get('rarity'), False if reward else raw.get('isFree', False), raw, poolId=pid,
             sourceId=f'{kind}:{seq}', sequence=seq, timestamp=raw.get('gachaTs'), batchId=raw.get('gachaTs'),
-            isNew=raw.get('isNew'), explicitTicket=raw.get('kind') == 'gift_intel_book'))
+            isNew=raw.get('isNew'), explicitTicket=raw.get('kind') == 'gift_intel_book',
+            **({'explicitReward': True} if reward else {})))
     return rows, definitions, identity, 'enduid-json' if enduid else 'api-list-json', True, partial
 
 
@@ -422,6 +432,8 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
         if all(r.get('sequence') is not None for r in group):
             group.sort(key=lambda r:r['sequence'])
         up = BANNERS.get(banner) if kind == 'character' else _name(definition.get('up_character')) or WEAPON_UPS.get(banner)
+        if scope == 'auxiliary-reprint':
+            up = RERUNS.get(series_name(banner))
         if scope == 'regular-character' and definition.get('up_character') and definition['up_character'] != up:
             raise ValueError(f'{banner}的源UP定义与现有目录冲突，请先核对。')
         if kind == 'weapon' and definition.get('up_character') and banner in WEAPON_UPS and definition['up_character'] != WEAPON_UPS[banner]:
@@ -582,6 +594,13 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
         else:
             item['scoreScope']='auxiliary-constant-weapon-without-six' if kind=='weapon' else scope
             item['sourceRowsDetailed']=copy.deepcopy(group)
+            if kind == 'character':
+                item['sourceGroup'] = declared_group(definition)
+                item['declaredUp'] = definition.get('up_character')
+                if family(item) == 'celebration':
+                    for key in CELEBRATION_FIELDS:
+                        if definition.get(key) is not None:
+                            item[key] = copy.deepcopy(definition[key])
             auxiliary.append(item)
         audit.append(item)
     # User-confirmed import policy: one absent source slot at a known reward
@@ -592,15 +611,13 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
     reset_pools=set()
     unexpected_gaps=False
     audit_by_pid={item['poolId']:item for item in audit}
+    special_series=Counter((family(item),series_name(item['banner'])) for item in auxiliary
+                           if item['kind']=='character' and family(item) in ('reprint','celebration'))
     pool_by_banner={pool['banner']:pool for pool in pools}
     section_by_banner={section['banner']:section for section in sections}
     for gap in gaps:
         before=next((r for r in rows if r['sourceId']==gap['beforeSourceId'] and r['banner']==gap['beforePool']),None)
         after=next((r for r in rows if r['sourceId']==gap.get('afterSourceId') and r['banner']==gap.get('afterPool')),None)
-        if (before and after and before['poolId']==after['poolId'] and
-                scopes[before['poolId']] in ('auxiliary-reprint','auxiliary-celebration')):
-            gap['classification']='excluded-pool-gap'
-            continue
         if not before or gap['from']==1:
             gap['classification']='unobserved-prefix'
             continue
@@ -630,6 +647,17 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
             elif boundary is not None and boundary>0 and boundary%240==0:
                 reward_kind,reward_name='character-token',BANNERS[boundary_banner]
                 ordinal=boundary//240
+        elif kind=='character' and family(owner) in ('reprint','celebration'):
+            # A single omitted gift slot does not represent a draw. A local
+            # offset is insufficient when another visit ID shares the series.
+            rule = family(owner)
+            name = series_name(boundary_banner)
+            if (special_series[rule, name] == 1 and
+                    (rule == 'reprint' and name in RERUNS or rule == 'celebration' and name == '辉光庆典')
+                    and (rule == 'celebration' and boundary == 120 or boundary and boundary % 240 == 0)):
+                reward_kind = 'celebration-choice' if rule == 'celebration' else 'reprint-token'
+                reward_name = RERUNS.get(name)
+                ordinal = boundary//240 + int(rule == 'celebration')
         elif kind=='weapon' and owner.get('kind')=='weapon' and boundary is not None:
             if boundary>=100 and (boundary-100)%160==0:
                 reward_kind,reward_name='weapon-supply-box','补充武库箱'
@@ -655,6 +683,7 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
                        any(reward.get('at')==boundary for reward in corresponding))
         safe_node=(owner.get('openingConfirmed') is True and boundary_banner not in uncertain_pools
                    and boundary_banner not in reset_pools)
+        independent = owner.get('scoreScope') in ('auxiliary-reprint','auxiliary-celebration')
         if n==1 and reward_kind:
             gap['candidateReward']=True
             if safe_node and not reward_exists:
@@ -680,6 +709,9 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
                 continue
             gap['rewardInferenceBlockedBy']='existing-reward' if reward_exists else 'unconfirmed-opening-or-earlier-gap'
             warnings.append(f'{boundary_banner}节点附近缺少1条源序号，但已有对应赠品或池起点/前段不明确，保留待核对。')
+        if independent and before and after and before['poolId']==after['poolId']:
+            gap['classification']='excluded-pool-gap'
+            continue
         gap['classification']='unknown-missing-entries'
         unexpected_gaps = unexpected_gaps or kind=='character'
         if after and before['poolId']==after['poolId']:
@@ -730,8 +762,8 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
     copies=Counter(e['weapon'] for section in sections for e in section['eventsNewestFirst'] if e['isUp'] is True)
     for section in sections:
         copies.update(section['up'] for _ in section['signatureGifts'])
-    skipped=sum(item['scoreScope'] in ('auxiliary-reprint','auxiliary-celebration') for item in auxiliary)
-    if not pools and not sections and not skipped and not (format_id == 'bhaoo-endfield-gacha-json' and auxiliary):
+    special_count = sum(item['kind'] == 'character' and bool(family(item)) for item in auxiliary)
+    if not pools and not sections and not special_count and not (format_id == 'bhaoo-endfield-gacha-json' and auxiliary):
         raise ValueError('文件内没有当前支持的常规限定角色池或已出货武器池；原文件未导入。')
     weapon = None
     if sections:
@@ -752,7 +784,7 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
     warnings=list(dict.fromkeys(warnings))
     notes=['按逐条记录重建主池及独立加急；源pity/汇总不作为游戏状态。',
            '角色信物、赠券和直接赠送武器另列，不计实际抽数、随机六星或配额。',
-           '常驻武器池出六星后纳入；复刻、庆典、基础角色记录辅助保留。']
+           '常驻武器池出六星后纳入。重构、庆典、常驻与新手角色池分别核对，符合条件时参与欧非。']
     doc={'file':filename,'kind':'structured-character-and-weapon','originalFile':filename,'source_sha256':digest,
          'identity':identity,'pools':pools,'weapon':weapon,'issues':all_issues,'sourceRows':rows,
          'sourceSequenceGaps':gaps,'auxiliaryRecords':auxiliary,'importNotes':notes,'importWarnings':warnings,
@@ -787,4 +819,4 @@ def import_record_text(text, filename='记录.json', *, confirmed_complete_pools
         'importSummary':{'format':format_id,'sourceRows':len(rows),'characterPools':len(pools),'weaponPools':len(sections),
             'auxiliaryPools':len(auxiliary),'warnings':warnings,
             'message':f'已读取{len(rows)}条来源条目，{len(pools)}个限定角色池、{len(sections)}个武器池。'
-                      +(f'已跳过{skipped}个复刻／庆典池的评分。' if skipped else '')}}
+                      +(f'另有{special_count}个独立角色池，按记录完整性核对欧非。' if special_count else '')}}

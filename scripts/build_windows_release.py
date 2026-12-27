@@ -17,14 +17,17 @@ ROOT=Path(__file__).resolve().parents[1]
 APPLICATION_FILES={
     'gacha_rating_app': [
         'server.py','service.py','importer.py','planning.py','opportunity.py','actual_loss.py','hypothesis.py',
-        'history_interruption.py','weapon_scoring.py','structured_export.py','record_import.py','score_cli.js',
+        'history_interruption.py','weapon_scoring.py','structured_export.py','record_import.py','special_records.py','special_screenshot.py','score_cli.js',
         'character_score.js','character_ledger.js','character_result_score.js','character_result_math.js',
         'character_up_score.js','character_up_dp.js','character_six_count.js','character_limited_count.js',
         'character_up_reference.json','water_values.json','CHARACTER_SCORING.txt',
         'static/index.html','static/style.css','static/app.js','static/ui-model.js',
         'static/character-edit.js','static/manual-supplement.js','static/screenshot-summary-example.png'],
     'character_five_score':['scorer.js','parameters.json'],
-    'character_abc_score':['flat_score.js','flat_a.js','flat_b.js','flat_b_stop.js','flat_new.js','flat_potential.js','ledger.js'],
+    'character_abc_score':['flat_score.js','flat_a.js','flat_b.js','flat_b_stop.js','flat_new.js','flat_potential.js','ledger.js',
+                           'special_dp.js','special_pools.js','four_kernel.js','four_dp.js',
+                           'four_ledger.js','four_six.js','four_score.js','output_weight.js',
+                           'four_expectation.js','six_joint.js','celebration_joint.js'],
     'weapon_score_v2':['average_inference.py','potential_profile_score.py','ten_pool_reference.py','scorer.py'],
     'gacha_ocr_prototype':['recognize.py','avatar_locator.py','avatar_match.py','header_avatar.py','assets/manifest.json'],
 }
@@ -132,7 +135,7 @@ def build(args):
           '1. 完整解压 ZIP 到可写文件夹。\n'
           '2. 双击“启动抽卡工具.cmd”，浏览器会自动打开。\n'
           '3. 首次启动会下载头像素材；完成后可离线使用，不需要另外安装 Python 或 Node.js。\n'
-          '4. 首页每次选择或拖入一个文件，支持限定角色池长截图、TXT 和 JSON。\n'
+          '4. 首页可导入 TXT 或 JSON。识图时先选限定池长截图，复刻、庆典、常驻、新手可各加一张。\n'
           '5. 用“停止抽卡工具.cmd”关闭本便携包的后台服务。\n\n'
           '如果头像下载未完成，可先导入 TXT/JSON，联网后运行“下载头像素材.cmd”。\n'
           '故障排查：运行“运行环境自检.cmd”。\n'

@@ -198,7 +198,13 @@ test('三轴有产出时，使用加急而未出货仍显示独立分，合分�
   const absent = scoreCharacterFlatABC(record).axes;
   record.pools[0].rushUsed = true;
   const missed = scoreCharacterFlatABC(record).axes;
-  const weights = {characterSix: {A: 2, B: 3, C: 0}, up: {A: 2, B: 1, C: 0}, limited: {A: 2, B: 0, C: 0}};
+  const weights = {characterSix: {A: 2, B: 3, C: 0}, up: {A: 2, B: 1, C: 0}, limited: {A: 2, B: 1, C: 0}};
+  for (const result of [absent, missed]) {
+    const {groupOutputs, groupExpected, floorGroups} = result.limited.details;
+    assert.equal(groupOutputs.B, 0);
+    assert.ok(groupExpected.B > 1);
+    assert.deepEqual(floorGroups, ['B']);
+  }
   for (const key of Object.keys(weights)) {
     assertOutputWeighted(absent[key], weights[key]);
     assertOutputWeighted(missed[key], weights[key]);
@@ -212,6 +218,37 @@ test('三轴有产出时，使用加急而未出货仍显示独立分，合分�
   const reference = Object.values(groups).flat().reduce((sum, part) => sum + part.weight, 0);
   assert.equal(weight, reference);
   assert.notEqual(weight, 5);
+});
+
+test('加急全批合看，期望严格超过一才在对应轴保底，不改实出', () => {
+  const calc = n => scoreCharacterFlatABC({initialPity: 0, initialOwned: [], completeHistory: true,
+    pools: Array.from({length: n}, (_, i) => pool(i, 30, [[30, LIMITED[i]]], {rushUsed: true, rush: []}))});
+  const a = calc(12), b = calc(13);
+  assertOutputWeighted(a.axes.characterSix, {A: 12, B: 0, C: 0});
+  assertOutputWeighted(b.axes.characterSix, {A: 13, B: 0, C: 1});
+  assertOutputWeighted(b.axes.up, {A: 13, B: 0, C: 0});
+  assertOutputWeighted(b.axes.limited, {A: 13, B: 0, C: 0});
+  assert.equal(b.axes.characterSix.details.groupExpected.C, 1.04);
+  assert.equal(b.axes.characterSix.details.groupOutputs.C, 0);
+  assert.deepEqual(b.axes.characterSix.details.floorGroups, ['C']);
+  assert.equal(b.actual.C.six, 0);
+  assert.equal(b.actual.C.draws, 130);
+});
+
+test('整轴无实出时先执行下限，仍全零才回退期望。每组只托一次', () => {
+  const {combine, rushPart} = require('./flat_score');
+  const a = [{score: 70, weight: .25}];
+  const score = (draws, up = 0) => combine({A: a, C: rushPart('up', {draws, up})}, {outputs: {A: 0, C: up}});
+  const tie = score(250);
+  assert.equal(tie.details.groupExpected.C, 1);
+  assert.equal(tie.details.groupWeights, undefined);
+  assert.deepEqual(tie.details.floorGroups, []);
+  assert.ok(Math.abs(tie.score - referenceWeightedScore([a[0], ...tie.details.groups.C])) < 1e-10);
+  for (const n of [260, 500, 1000]) {
+    assertOutputWeighted(score(n), {A: 0, C: 1});
+    assertOutputWeighted(score(n, 3), {A: 0, C: 3});
+    assert.deepEqual(score(n, 1).details.floorGroups, []);
+  }
 });
 
 test('平铺完成首 UP 就停，没有 B 区可结算', () => {

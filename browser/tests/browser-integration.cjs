@@ -50,7 +50,38 @@ function baseline(request) {
 function formats() {
   const batch = {'1': {p:'熔火灼痕', c:[['莱万汀',5,1,0]]}, '2': {p:'熔铸申领',c:[['熔铸火焰',5,1]]}};
   const row = (seq, name='莱万汀', banner='熔火灼痕') => ({seqId:String(seq),gachaTs:String(seq),poolId:banner,poolName:banner,charName:name,rarity:6,isFree:false});
+  function rerun(total, outcomes) {
+    const list = Array.from({length:total}, (_, i) => {
+      const seq = i + 1;
+      const banner = seq <= 119 || seq === 140 ? '绚丽异彩' : '祖泉的新流';
+      return {...row(seq, outcomes[seq] || '四星角色', banner), rarity: outcomes[seq] ? 6 : 4};
+    });
+    return {code:0,data:{list:list.reverse(),hasMore:false,nickName:'合成重构记录'}};
+  }
+  function emptyRush() {
+    const {LIMITED, BANNERS} = require(path.join(sourceApp, 'character_ledger.js'));
+    const list = [];
+    for (let i = 0; i < 13; i++) {
+      for (let at = 1; at <= 40; at++) {
+        const name = at === 30 ? LIMITED[i] : '四星角色';
+        list.push({...row(list.length + 1, name, BANNERS[i]), rarity: at === 30 ? 6 : 4, isFree: at > 30});
+      }
+    }
+    return {code:0, data:{list, hasMore:false, nickName:'合成加急记录'}};
+  }
+  function cross() {
+    const list = [row(1), row(2, '洁尔佩塔', '轻飘飘的信使')];
+    for (let at = 1; at <= 120; at++) {
+      const name = at === 70 ? '洁尔佩塔' : at === 120 ? '伊冯' : '四星角色';
+      list.push({...row(at+2, name, at <= 80 ? '热烈色彩' : '绚丽异彩'), rarity:name === '四星角色' ? 4 : 6});
+    }
+    return {code:0, data:{list:list.reverse(), hasMore:false, nickName:'合成双线记录'}};
+  }
   const values = [
+    ['rush-integrated.json', emptyRush()],
+    ['cross.json', cross()],
+    ['rerun-split.json', rerun(140, {70:'余烬',139:'汤汤',140:'伊冯'})],
+    ['rerun-range.json', rerun(125, {46:'余烬'})],
     ['batch.txt', '1,熔火灼痕,莱万汀-5-1-0\n2,熔铸申领,熔铸火焰-5-1'],
     ['batch.json', batch],
     ['wrapped.json', {info:{uid:'demo-account'},data:batch}],
@@ -128,6 +159,72 @@ async function uiLoad(page, value) {
     for (const entry of references.formats) {
       const imported = await api(page,'/api/records/import',{name:entry.name,text:entry.text});
       compareSession(imported,entry.expected);
+      if (entry.name === 'rush-integrated.json') {
+        const details = imported.result.axes.characterSix.details;
+        assert.equal(details.method,'joint-six-mean');
+        assert(!('groupWeights' in details));
+        assert.equal(details.groupOutputs.debut,13);
+        assert(!('C' in details.groups));
+        assert.equal(imported.result.axes.up.details.lines[0].rush,130);
+        await uiLoad(page,imported);
+        await page.locator('#radar g[aria-label="角色六星评分明细"]').hover();
+        const preview = await page.locator('#characterAxisPreview').innerText();
+        assert.match(preview,/期望均抽/);
+        assert.match(preview,/抽／六星/);
+        assert.match(await page.locator('.score-budget').innerText(),/加急 130/);
+        assert.doesNotMatch(preview,/权重补至 1/);
+        summary.assertions.push('rush entered exactly once in the main target');
+      }
+      if (entry.name === 'cross.json') {
+        await uiLoad(page,imported);
+        const chart = page.locator('#radar');
+        const dex = chart.locator('g[aria-label="图鉴评分明细"]');
+        assert.match(await dex.textContent(),/86\.75/);
+        const content = chart.locator('.four-details');
+        await content.locator(':scope > summary').click();
+        assert.equal(await content.locator('.score-comparison').count(),3);
+        assert.match(await content.innerText(),/折算期望/);
+        assert.match(await content.innerText(),/歪限定数分/);
+        assert.match(await content.innerText(),/首发 80 抽未出/);
+        await content.locator('.four-log summary').click();
+        assert.match(await content.innerText(),/重复限定/);
+        await page.setViewportSize({width:390,height:844});
+        assert(await chart.evaluate(el => el.scrollWidth <= el.clientWidth+1));
+        await chart.getByRole('button',{name:'仅常规'}).click();
+        assert.match(await dex.textContent(),/69\.59/);
+        assert.match(await chart.innerText(),/含补完预测/);
+        await chart.getByRole('button',{name:'仅重构'}).click();
+        assert.match(await dex.textContent(),/82\.00/);
+        assert.doesNotMatch(await chart.innerText(),/含补完预测/);
+        await chart.getByRole('button',{name:'混算'}).click();
+        assert.match(await dex.textContent(),/86\.75/);
+        await page.setViewportSize({width:1380,height:1000});
+        summary.assertions.push('cross-line score details and three scope switches on mobile');
+      }
+      if (entry.name.startsWith('rerun-')) {
+        await uiLoad(page,imported);
+        const details = page.locator('#radar .special-score-details');
+        await details.locator('summary').click();
+        const content = await details.innerText();
+        if (entry.name === 'rerun-split.json') {
+          assert.match(content,/跨期保底继承/);
+          assert.match(content,/入场水位 49/);
+          assert.match(content,/首 UP 15\.12 分/);
+          assert.match(await page.locator('#radar .four-details').textContent(),/UP分61\.07 分/);
+        } else {
+          assert.match(content,/含补完预测/);
+          assert.match(content,/24\.91–46\.98/);
+          assert.match(content,/当前水位 79/);
+          assert.doesNotMatch(content,/另有 79 抽未结算/);
+          assert.match(await page.locator('#radar .four-details').textContent(),/预计补齐后/);
+          assert.equal(imported.result.axes.up.score,null);
+          assert.equal(imported.result.axes.up.status,'range');
+          await page.setViewportSize({width:390,height:844});
+          assert(await details.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+          await page.setViewportSize({width:1380,height:1000});
+        }
+        summary.assertions.push(entry.name+' new pool details visible');
+      }
       summary.formats.push({name:entry.name,format:imported.importMethod,scoredAxes:imported.result.scoredAxes});
     }
     const restored = await api(page,'/api/restore',references.demo);

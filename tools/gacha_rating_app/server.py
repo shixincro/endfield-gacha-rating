@@ -13,6 +13,7 @@ import secrets
 import shutil
 import stat
 import threading
+import tempfile
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -28,6 +29,8 @@ CHARACTER_VERSION = re.search(r"const VERSION = '([^']+)'", (ROOT/'character_sco
 DATA = ROOT/'data'
 TOKEN = secrets.token_urlsafe(32)
 JOBS = {}
+PENDING_IMAGES = {}
+IMAGE_REVIEW_SECONDS = 10 * 60
 LOCK = threading.RLock()
 WORKER = ThreadPoolExecutor(max_workers=1)
 ENGINE = None
@@ -324,54 +327,194 @@ def ensure_review_evidence(session, data_root):
     return session
 
 
+def checked_screenshot(entry):
+    from PIL import Image
+    name = str(entry.get('name', ''))[:200] if isinstance(entry, dict) else ''
+    if Path(name).suffix.lower() not in ('.png', '.jpg', '.jpeg', '.webp'):
+        raise ValueError('仅支持PNG、JPG、WebP截图。')
+    try:
+        blob = base64.b64decode(entry['data'], validate=True)
+    except (KeyError, TypeError, ValueError):
+        raise ValueError('无法读取图片，请检查文件是否损坏或重新导出。') from None
+    if len(blob) > 25*1024*1024:
+        raise ValueError('单张截图不能超过25 MB。')
+    size_error = '截图尺寸不受支持，请使用原始长截图（至多6500万像素）。'
+    try:
+        with Image.open(io.BytesIO(blob)) as im:
+            if im.width < 200 or im.height < 400 or im.width*im.height > 65_000_000:
+                raise ValueError(size_error)
+            im.verify()
+    except Image.DecompressionBombError:
+        raise ValueError(size_error) from None
+    except (OSError, SyntaxError):
+        raise ValueError('无法读取图片，请检查文件是否损坏或重新导出。') from None
+    return {'name': name, 'blob': blob, **({'slot': entry['slot']} if 'slot' in entry else {})}
+
+
+def finish_image_group(job_id, pending, accepted):
+    temporary, documents, started = pending
+    try:
+        if not accepted:
+            return {'status': 'cancelled'}
+        from importer import build_ledger
+        from service import score_session_result
+        if len(documents) > 1:
+            for doc in documents:
+                doc['sameAccountConfirmed'] = True
+        ledger = build_ledger(documents)
+        scenario = {'enabled': False}
+        result = score_session_result(documents, ledger, scenario)
+        session = dict(schemaVersion='gacha-rating-session-v1', id=job_id, revision=1,
+                       documents=documents, ledger=ledger, result=result, reviewed=False,
+                       recognitionVersion=RECOGNITION_VERSION, updatedAt=time.time(),
+                       importSeconds=time.perf_counter()-started)
+        directory = Path(temporary.name)/job_id
+        save_json(directory/'session.json', session)
+        # Commit once, including all source files. Never replace an old record.
+        with LOCK:
+            if (DATA/job_id).exists():
+                raise ValueError('记录编号冲突，请重新导入。')
+            directory.rename(DATA/job_id)
+        return {'status': 'done', 'session': session, 'sessions': [session], 'succeeded': 1,
+                'completed': len(documents), 'failed': 0, 'message': '已保存 1 条记录。',
+                'items': [{'index': i, 'name': doc['file'], 'status': 'done', 'sessionId': job_id}
+                          for i, doc in enumerate(documents)]}
+    finally:
+        temporary.cleanup()
+
+
+def _expire_image_preview(job_id, deadline):
+    """An abandoned tab must not keep images until the next HTTP request."""
+    with LOCK:
+        current = PENDING_IMAGES.get(job_id)
+        if not current or current[1] != deadline:
+            return
+        pending, _, timer = PENDING_IMAGES.pop(job_id)
+        timer.cancel()
+        JOBS[job_id] = {'id': job_id, 'status': 'error', 'message': '截图预览已失效，请重新导入。'}
+    pending[0].cleanup()
+
+
+def _review_images(job_id, pending, preview):
+    deadline = time.monotonic() + IMAGE_REVIEW_SECONDS
+    timer = threading.Timer(IMAGE_REVIEW_SECONDS, _expire_image_preview, args=(job_id, deadline))
+    timer.daemon = True
+    with LOCK:
+        timer.start()
+        PENDING_IMAGES[job_id] = pending, deadline, timer
+        JOBS[job_id].update(status='review', preview=preview, completed=len(preview))
+
+
+def confirm_image_preview(job_id, accepted):
+    """Claim a review exactly once. A delayed timer cannot extend its lifetime."""
+    with LOCK:
+        current = PENDING_IMAGES.pop(job_id, None)
+        if not current:
+            raise ValueError('截图预览已失效，请重新导入。')
+        pending, deadline, timer = current
+        timer.cancel()
+        JOBS[job_id] = {'id': job_id, 'status': 'running', 'message': '正在处理截图…'}
+    try:
+        expired = time.monotonic() >= deadline
+        result = finish_image_group(job_id, pending, accepted is True and not expired)
+        if expired:
+            raise ValueError('截图预览已失效，请重新导入。')
+    except Exception:
+        with LOCK:
+            JOBS[job_id].update(status='error', message='截图未保存，请重新导入。')
+        raise
+    with LOCK:
+        JOBS[job_id] = {'id': job_id, **result}
+    return result
+
+
+def close_image_previews():
+    with LOCK:
+        reviews = list(PENDING_IMAGES.items())
+    for job_id, (_, deadline, _) in reviews:
+        _expire_image_preview(job_id, deadline)
+
+
+def _stage_image_group(job_id, session_id, files, *, allow_review=True):
+    global ENGINE
+    from importer import analyze_image, create_engine, prepare_screenshot_group, screenshot_slots
+    from service import public_document
+    temporary = None
+    try:
+        slots = screenshot_slots(files)
+        if any(f.get('error') for f in files):
+            raise ValueError(next(f['error'] for f in files if f.get('error')))
+        if len(files) > 1 and len({hashlib.sha256(f['blob']).digest() for f in files}) < len(files):
+            raise ValueError('请检查是否把同一张截图放进了多个窗口。')
+        started = time.perf_counter()
+        DATA.mkdir(exist_ok=True, parents=True)
+        _plain_path(DATA)
+        temporary = tempfile.TemporaryDirectory(dir=DATA, prefix='.pending-')
+        stage = Path(temporary.name).resolve()
+        documents = []
+        if ENGINE is None:
+            ENGINE = create_engine()
+        for index, entry in enumerate(files):
+            name = entry['name']
+            with LOCK:
+                JOBS[job_id].update(message=f'正在识别 {index+1}/{len(files)} 张截图…', completed=index)
+            path = stage/session_id/'sources'/f'{index:02d}{Path(name).suffix.lower()}'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(entry['blob'])
+            # Slot-less clients may import one debut, never opt out of the
+            # family, summary, account, or confirmation checks.
+            options = {'slot': slots[index]} if 'slot' in entry else {}
+            doc = analyze_image(path, stage/session_id/f'image_{index:02d}', engine=ENGINE, **options)
+            doc.update(file=name, sourceImage=str(path))
+            documents.append(public_document(doc, stage))
+        preview = prepare_screenshot_group(documents, slots)
+        pending = temporary, documents, started
+        if preview:
+            if not allow_review:
+                raise ValueError('此图需要确认池型，请从对应窗口单独导入。')
+            _review_images(job_id, pending, preview)
+        temporary = None
+        return None if preview else finish_image_group(session_id, pending, True)
+    finally:
+        if temporary:
+            temporary.cleanup()
+
+
+def recognize_group(job_id, files):
+    try:
+        result = _stage_image_group(job_id, job_id, files)
+        if not result:
+            return
+        with LOCK:
+            JOBS[job_id].update(result)
+    except Exception as exc:
+        item = dict(status='error', error=str(exc)[:1000], code=getattr(exc, 'code', None))
+        with LOCK:
+            JOBS[job_id].update(status='error', message=item['error'], items=[item], failed=1,
+                                completed=len(files), succeeded=0, sessions=[])
+
+
 def recognize_job(job_id, files):
     """Recognize each input into its own account record, in input order.
 
     A failed image never discards another image's completed record. The job
     exposes only names, results and errors, never the uploaded byte buffers.
     """
-    global ENGINE
-    from service import score_ledger, public_document
-    from importer import ScreenshotImportError, analyze_image, build_ledger, validate_screenshot_import
+    if len(files) == 1 or any('slot' in entry for entry in files):
+        return recognize_group(job_id, files)
+    # Internal historical batches keep independent accounts and partial
+    # success. The HTTP endpoint rejects slot-less multi-file submissions.
+    from importer import ScreenshotImportError
     sessions = []
     items = []
-    engine_error = None
     for index, entry in enumerate(files):
         name = entry['name']
         item = {'index': index, 'name': name}
         with LOCK:
             JOBS[job_id].update(message=f'正在识别 {index+1}/{len(files)}：{name}', completed=index)
         try:
-            if entry.get('error'):
-                raise ValueError(entry['error'])
-            if engine_error:
-                raise RuntimeError(engine_error)
-            if ENGINE is None:
-                try:
-                    from rapidocr_onnxruntime import RapidOCR
-                    ENGINE = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1, use_cls=False)
-                except Exception as exc:
-                    engine_error = str(exc)[:1000]
-                    raise
-            start = time.perf_counter()
-            session_id = job_id if len(files) == 1 else uuid.uuid4().hex
-            directory = DATA/session_id
-            suffix=Path(name).suffix.lower()
-            path=directory/'sources'/f'00{suffix}'
-            path.parent.mkdir(parents=True,exist_ok=True)
-            path.write_bytes(entry['blob'])
-            doc=analyze_image(path,directory/'image_00',engine=ENGINE)
-            validate_screenshot_import(doc)
-            doc['file']=name
-            doc['sourceImage']=str(path)
-            documents=[public_document(doc,DATA)]
-            ledger=build_ledger(documents)
-            result=score_ledger(ledger)
-            session={'schemaVersion':'gacha-rating-session-v1','id':session_id,'revision':1,
-                     'documents':documents,'ledger':ledger,'result':result,'reviewed':False,
-                     'recognitionVersion':RECOGNITION_VERSION,
-                     'updatedAt':time.time(),'importSeconds':time.perf_counter()-start}
-            save_json(directory/'session.json',session)
+            session_id = uuid.uuid4().hex
+            session = _stage_image_group(job_id, session_id, [entry], allow_review=False)['session']
             sessions.append(session)
             item.update(status='done', sessionId=session_id)
         except ScreenshotImportError as exc:
@@ -388,7 +531,6 @@ def recognize_job(job_id, files):
                             message=f'已独立保存 {len(sessions)} 条记录' + (f'，{failed} 张失败' if failed else ''),
                             completed=len(files))
         if sessions:
-            # Existing single-image clients can still read job.session.
             JOBS[job_id]['session'] = sessions[0]
 
 class Handler(BaseHTTPRequestHandler):
@@ -465,7 +607,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200,session)
             if path.startswith('/data/'):
                 file=(DATA/path[6:]).resolve()
-                if not file.is_relative_to(DATA.resolve()) or file.suffix.lower() not in ('.png','.jpg','.jpeg','.webp'):
+                # A preview uses the user's selected files via blob URLs.
+                # Only committed session trees may be served as evidence.
+                root=DATA.resolve()
+                relative=file.relative_to(root).parts if file.is_relative_to(root) else ()
+                if (not relative or not re.fullmatch(r'[a-f0-9]{32}',relative[0])
+                        or file.suffix.lower() not in ('.png','.jpg','.jpeg','.webp')):
                     return self.send(403,{'error':'禁止访问。'})
             else:
                 if path not in ('/','/index.html','/app.js','/ui-model.js','/character-edit.js',
@@ -519,36 +666,17 @@ class Handler(BaseHTTPRequestHandler):
                                              additional_five=data.get('additionalFive'),
                                              reviewed=session.get('reviewed',False))
                 return self.send(200,result)
+            if path=='/api/import/confirm':
+                job_id=checked_id(data.get('id'))
+                return self.send(200, confirm_image_preview(job_id, data.get('accepted')))
             if path=='/api/import':
+                from importer import screenshot_slots
                 files=data.get('files')
-                if not isinstance(files,list) or len(files)!=1:
-                    raise ValueError('一次只能导入一张截图。')
+                screenshot_slots(files)
                 with LOCK:
                     if any(j['status']=='running' for j in JOBS.values()):
                         return self.send(409,{'error':'已有识别任务正在运行，请等待完成。'})
-                entry=files[0]
-                name=str(entry.get('name',''))[:200] if isinstance(entry,dict) else ''
-                if Path(name).suffix.lower() not in ('.png','.jpg','.jpeg','.webp'):
-                    raise ValueError('仅支持PNG、JPG、WebP截图。')
-                try:
-                    blob=base64.b64decode(entry['data'],validate=True)
-                except (KeyError,TypeError,ValueError):
-                    raise ValueError('无法读取图片，请检查文件是否损坏或重新导出。') from None
-                if len(blob)>25*1024*1024:
-                    raise ValueError('单张截图不能超过25 MB。')
-                from PIL import Image
-                size_error='截图尺寸不受支持，请使用原始长截图（至多6500万像素）。'
-                try:
-                    with Image.open(io.BytesIO(blob)) as im:
-                        valid_size=im.width>=200 and im.height>=400 and im.width*im.height<=65_000_000
-                        if valid_size:
-                            im.verify()
-                except Image.DecompressionBombError:
-                    raise ValueError(size_error) from None
-                except (OSError,SyntaxError,ValueError):
-                    raise ValueError('无法读取图片，请检查文件是否损坏或重新导出。') from None
-                if not valid_size:
-                    raise ValueError(size_error)
+                entries=[checked_screenshot(entry) for entry in files]
                 job_id=uuid.uuid4().hex
                 with LOCK:
                     # Validation above can take time. Reserve the worker under
@@ -556,10 +684,10 @@ class Handler(BaseHTTPRequestHandler):
                     if any(j['status']=='running' for j in JOBS.values()):
                         return self.send(409,{'error':'已有识别任务正在运行，请等待完成。'})
                     JOBS[job_id]={'id':job_id,'status':'running','message':'正在初始化识别',
-                                  'completed':0,'total':1,'items':[],'sessions':[],
+                                  'completed':0,'total':len(entries),'items':[],'sessions':[],
                                   'succeeded':0,'failed':0}
                     try:
-                        WORKER.submit(recognize_job,job_id,[{'name':name,'blob':blob}])
+                        WORKER.submit(recognize_job,job_id,entries)
                     except Exception:
                         JOBS.pop(job_id,None)
                         raise
@@ -635,7 +763,8 @@ def main():
         pass
     finally:
         server.server_close()
-        WORKER.shutdown(wait=False,cancel_futures=True)
+        WORKER.shutdown(wait=True,cancel_futures=True)
+        close_image_previews()
 
 if __name__=='__main__':
     main()

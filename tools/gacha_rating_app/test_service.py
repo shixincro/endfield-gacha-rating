@@ -45,17 +45,31 @@ class ServiceTests(unittest.TestCase):
         self.assertIsNone(result['mean'])
         self.assertTrue(all(result['axes'][k]['score'] is not None for k in ('characterSix','up','limited','five')))
 
-    def test_config_exposes_the_version_used_by_all_three_abc_axes(self):
+    def test_config_exposes_the_version_used_by_the_joint_scores(self):
         code, config = handler('GET', '/api/config')
         result = score_ledger(self.ledger)
         self.assertEqual(code, 200)
         version = config['characterVersion']
-        self.assertEqual(version, 'character-abc-flat-v6-effective-output-weight')
+        self.assertEqual(version, 'character-four-v8-joint-six-mean-v1')
         self.assertEqual(version, result['character']['version'])
-        for axis in ('characterSix', 'up', 'limited'):
-            with self.subTest(axis=axis):
-                self.assertEqual(result['axes'][axis]['details']['method'], version)
-                self.assertEqual(set(result['axes'][axis]['details']['groups']), {'A', 'B', 'C'})
+        self.assertEqual(result['axes']['up']['details']['metric'], 'up')
+        self.assertEqual(result['axes']['limited']['details']['metric'], 'catalog')
+        self.assertEqual(result['character']['fourScores']['value'], 62.313)
+        six = result['axes']['characterSix']['details']
+        self.assertEqual(six['method'], 'joint-six-mean')
+        self.assertEqual(six['groupOutputs'], {'debut': 1})
+        self.assertNotIn('groupWeights', six)
+        for axis, metric in [('up', 'up'), ('limited', 'catalog'), ('characterSix', 'six')]:
+            self.assertEqual(result['axes'][axis]['details']['comparison']['metric'], metric)
+
+    def test_opening_copy_counts_are_nonnegative_and_consistent(self):
+        self.ledger['character']['initialOwned'] = ['伊冯']
+        for item in ([], {'伊冯': True}, {'伊冯': -1}, {'伊冯': 0}, {'未知干员': 5}):
+            self.ledger['character']['initialCopies'] = item
+            with self.assertRaisesRegex(ValueError,'期初限定'):
+                validate_ledger(self.ledger)
+        self.ledger['character']['initialCopies'] = {'伊冯': 5}
+        validate_ledger(self.ledger)
 
     def test_legacy_hard_count_does_not_change_new_scores(self):
         self.ledger['weapon']={'N':60,'K6':2,'KU':1,'B':1,'H80':None}

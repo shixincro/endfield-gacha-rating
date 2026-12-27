@@ -410,7 +410,7 @@ def attach_pool_image_evidence(pools, rows, source_path, output_dir):
             })
 
 
-def analyze_image(path: Path, output_dir: Path, engine=None) -> dict:
+def analyze_image(path: Path, output_dir: Path, engine=None, *, slot='debut') -> dict:
     path, output_dir = Path(path), Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
@@ -427,6 +427,25 @@ def analyze_image(path: Path, output_dir: Path, engine=None) -> dict:
     raw_path = output_dir / "ocr_raw.json"
     raw_path.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
     tick = time.perf_counter()
+    from special_screenshot import parse_screenshot
+    confirmation = confirmation_code = None
+    try:
+        extra = parse_screenshot(image, rows, output_dir, slot)
+    except ScreenshotImportError as exc:
+        if exc.code not in ('screenshot_confirm_family', 'screenshot_beginner_warning'):
+            raise
+        # Parse the preview from the same rows. A pending preview must not
+        # enter history until the user explicitly accepts this group.
+        confirmation, confirmation_code = str(exc), exc.code
+        extra = parse_screenshot(image, rows, output_dir, slot, confirmed=True)
+    if extra is not None:
+        return {**extra, 'file': path.name, 'sourcePath': str(path.resolve()),
+                'source_sha256': source_sha, 'identity': parse_identity(rows),
+                'rawOcrPath': str(raw_path.resolve()), 'confirmFamily': confirmation,
+                'confirmationCode': confirmation_code,
+                'timing': dict(model_seconds=model_seconds, ocr_seconds=ocr_seconds,
+                               parse_seconds=time.perf_counter()-tick,
+                               total_seconds=time.perf_counter()-started, ocr_cache_used=False)}
     source_ok = any("小黑盒" in r["text"] for r in rows) or _has_detail_layout(rows)
     summary = parse_summary(rows, "限定")
     weapon = parse_weapon(rows) if source_ok else None
@@ -454,6 +473,8 @@ def analyze_image(path: Path, output_dir: Path, engine=None) -> dict:
               "timing": {"model_seconds": model_seconds, "ocr_seconds": ocr_seconds,
                          "parse_seconds": time.perf_counter() - tick,
                          "total_seconds": time.perf_counter() - started, "ocr_cache_used": False}}
+    if confirmation:
+        result['confirmFamily'] = confirmation
     (output_dir / "record.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     return result
 
@@ -474,6 +495,71 @@ def validate_screenshot_import(document):
     overview = (document.get("overview") or {}).get("character") or {}
     if kind == "character" and not _integer(overview.get("N")):
         raise ScreenshotImportError("screenshot_missing_summary", "请完整截图，保留顶部总抽数和下方卡池明细。")
+
+
+SCREENSHOT_SLOTS = {'debut': '限定池', 'reprint': '复刻池', 'celebration': '庆典池',
+                    'standard': '常驻池', 'beginner': '新手池'}
+
+
+def screenshot_slots(files):
+    """Only an explicitly labelled group is a single multi-image account."""
+    if not isinstance(files, list) or not 1 <= len(files) <= len(SCREENSHOT_SLOTS):
+        raise ValueError('一次只能导入一张截图。')
+    slots = [f.get('slot') if isinstance(f, dict) else None for f in files]
+    if len(files) == 1 and slots == [None]:
+        return ['debut']
+    if any(not isinstance(s, str) or s not in SCREENSHOT_SLOTS for s in slots):
+        raise ValueError('一次只能导入一张截图。')
+    if slots[0] != 'debut' or len(set(slots)) != len(slots):
+        raise ValueError('请先选择限定池截图，每个窗口只放一张图。')
+    return slots
+
+
+def prepare_screenshot_group(documents, slots):
+    """Validate source identity and collect review notes before committing any file."""
+    if len(documents) != len(slots):
+        raise ValueError('识图结果不完整。')
+    seen, accounts, previews = set(), set(), []
+    for doc, slot in zip(documents, slots):
+        digest = doc.get('source_sha256')
+        if not digest or digest in seen:
+            raise ValueError('请检查是否把同一张截图放进了多个窗口。')
+        seen.add(digest)
+        uid = (doc.get('identity') or {}).get('uid')
+        if uid:
+            accounts.add(str(uid))
+        validate_screenshot_import(doc)
+        message = doc.get('confirmFamily')
+        if slot == 'debut':
+            if doc.get('kind') != 'character' or not doc.get('pools'):
+                if doc.get('confirmationCode') == 'screenshot_beginner_warning':
+                    raise ScreenshotImportError('screenshot_beginner_warning',
+                                                message + ' 请补充限定池截图后再导入。')
+                raise ValueError(message or '请在限定池窗口放入包含顶部汇总和卡池明细的限定截图。')
+            titles = '、'.join(str(p.get('banner_raw') or p.get('banner') or '池名待核对')
+                              for p in doc['pools'])
+            total = doc['overview']['character']['N']
+        else:
+            source = (doc.get('specialPools') or {}).get(slot)
+            if doc.get('kind') != 'special' or doc.get('screenshotFamily') != slot or not source:
+                raise ValueError('请核对' + SCREENSHOT_SLOTS[slot] + '窗口中的截图。')
+            visits = source.get('visits') or []
+            titles = '、'.join(v.get('seriesId', '') for v in visits if v.get('seriesId'))
+            if slot == 'celebration':
+                titles = '辉光庆典'
+            total = sum(v['total'] for v in visits) if visits else None
+            if source.get('holdReason'):
+                cards = (doc.get('screenshotEvidence') or {}).get('cards', [])
+                titles = titles or '、'.join(c.get('banner') or c.get('rawTitle') or '无池名' for c in cards)
+                pulls = [r.get('pulls') for c in cards for r in c.get('main', [])]
+                if pulls and all(_integer(n) for n in pulls):
+                    total = sum(pulls)
+                message = ' '.join(filter(None, [message, source['holdReason'], '保留原始记录，暂不计分。']))
+        previews.append(dict(slot=slot, titles=titles, total=total, warning=message,
+                             missingUid=not uid, file=doc.get('file')))
+    if len(accounts) > 1:
+        raise ValueError('截图中的账号 UID 不一致，请选择同一账号的图片。')
+    return previews if len(previews) > 1 or previews[0]['warning'] else []
 
 
 def _pool_signature(pool):
@@ -1031,6 +1117,9 @@ def _current_pool_issues(pool, *, allow_missing_quota=False):
                     index=index, source='rush', interval=interval)
     if len(rush) > 10:
         add('rush_event_invalid', '独立加急十连最多出现10个六星。')
+    intervals = [(event.get('evidence') or {}).get('interval') for event in rush]
+    if intervals and all(_integer(n) and 1 <= n <= 10 for n in intervals) and sum(intervals) > 10:
+        add('rush_interval_exceeds_10', '本次加急六星的间隔合计超过 10 抽，请检查是否误并了其他行。')
     used, rush_at = pool.get('rushUsed'), pool.get('rushAt')
     if type(used) is not bool:
         add('rush_usage_unknown', '加急使用状态未知。')
@@ -1208,7 +1297,8 @@ def build_ledger(documents) -> dict:
     uids = {str(d["identity"]["uid"]) for d in docs if d.get("identity", {}).get("uid")}
     if len(uids) > 1:
         root_issues.append(issue("account_mismatch", "图片来自不同UID，禁止混合评分。", "error", CHAR_AXES + WEAPON_AXES))
-    elif len(docs) > 1 and any(not d.get("identity", {}).get("uid") for d in docs):
+    elif len(docs) > 1 and any(not d.get("identity", {}).get("uid") for d in docs) and not all(
+            d.get('sameAccountConfirmed') is True for d in docs):
         root_issues.append(issue("account_unverified", "部分图片没有识别到UID，需确认同账号后才能合并。", "error", CHAR_AXES + WEAPON_AXES))
     selected = {}
     for doc in docs:

@@ -44,6 +44,8 @@ def validate_ledger(ledger):
         raise ValueError('角色记录格式错误。')
     from history_interruption import normalize_correction
     from actual_loss import valid_standard_value
+    from special_records import validate_special_choices
+    validate_special_choices(character)
     normalize_correction(character.get('interruptionCorrection'))
     if 'actualLossStandardValue' in character and not valid_standard_value(character['actualLossStandardValue']):
         raise ValueError('常驻估值须为 0 至 10000 抽。')
@@ -81,6 +83,14 @@ def validate_ledger(ledger):
                 or any(not isinstance(name, str) or ('骏卫' if name == '俊卫' else name) not in CHARACTERS for name in owned)
                 or len({'骏卫' if name == '俊卫' else name for name in owned}) != len(owned)):
             raise ValueError('期初图鉴须为不重复的已支持六星角色列表，未知时留空。')
+    copies = character.get('initialCopies')
+    if copies is not None:
+        if not isinstance(copies, dict) or any(
+            name not in BANNERS.values() or type(count) is not int or
+            count < 0 or count > 9007199254740991 or count == 0 and name in (owned or [])
+            for name, count in copies.items()
+        ):
+            raise ValueError('期初限定持有份数应按角色填写非负整数，并与已有图鉴一致。')
     history = character.get('firstPoolHistory')
     if history is not None:
         if (not isinstance(history, dict) or type(history.get('isFirstPool')) is not bool
@@ -145,7 +155,8 @@ def score_session_result(documents, ledger, scenario, *, reviewed=False):
     reject_hypothetical_ledger(ledger)
     settings = normalize_scoring_scenario(scenario)
     if not settings['enabled']:
-        result = score_ledger(ledger)
+        from special_records import special_scoring_view
+        result = score_ledger(special_scoring_view(documents, ledger))
         result['scoringScenario'] = {'enabled':False, 'version':SCENARIO_VERSION}
         return result
     # preview_hypothesis calls score_ledger directly for both baselines. Keeping
@@ -218,6 +229,16 @@ def score_ledger(ledger, *, actual_character=None):
         for axis in issue.get('axes', AXES):
             if axis in axes:
                 axes[axis] = unscored(issue.get('message', '导入记录存在冲突'))
+                # Scope switches must not reveal a blocked identity or score.
+                for view in (chars.get('fourScores') or {}).get('views', {}).values():
+                    if axis == 'limited':
+                        view.update(catalog=axes[axis], limited=axes[axis])
+                        view.pop('offLimited', None)
+                        view.pop('events', None)
+                    elif axis in ('up', 'characterSix'):
+                        view[axis] = axes[axis]
+                        if axis == 'up':
+                            view.pop('radarUp', None)
     from planning import score_planning
     planning = score_planning(planning_ledger.get('character') or {'pools': []})
     if actual_character is not None:

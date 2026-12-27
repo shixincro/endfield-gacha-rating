@@ -38,7 +38,7 @@ async function recognize(pyodide,data){
     ocr=await createBrowserOCR(pyodide,{ort,baseURL:new URL('./ocr/assets/',import.meta.url),onProgress:progress});
   }
   const result=await ocr.recognize(data);
-  const prefix='/browser-evidence/'+data.id+'/',target='/data/'+data.id+'/';
+  const prefix='/browser-evidence/'+data.id+'/',target='/data/'+data.id+'/'+(data.slot?data.slot+'/':'');
   function publicPaths(value){
     if(typeof value==='string'&&value.startsWith(prefix))return target+value.slice(prefix.length);
     if(Array.isArray(value))return value.map(publicPaths);
@@ -46,6 +46,8 @@ async function recognize(pyodide,data){
     return value;
   }
   const document=publicPaths(result.document);
+  document.sourceImage=document.sourcePath;
+  if(data.slot)return {document,files:result.files.map(file=>({...file,path:publicPaths(file.path)}))};
   document.file=data.name;document.sourceImage=target+String(data.name).replace(/^.*[\\/]/,'').replace(/[\x00-\x1f]/g,'_');
   const session=dispatch(pyodide,{op:'from_documents',data:{id:data.id,documents:[document]}});
   return {session,files:result.files.map(file=>({...file,path:publicPaths(file.path)}))};

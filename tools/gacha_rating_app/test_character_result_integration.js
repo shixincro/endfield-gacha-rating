@@ -5,7 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const production = require('./character_score');
-const {scoreCharacterFlatABC} = require('../character_abc_score/flat_score');
+const {reference,rank}=require('../character_abc_score/four_dp');
 const ledger = require('./character_ledger');
 const math = require('./character_result_math');
 const {extract} = require('./character_result_score');
@@ -29,22 +29,21 @@ const unscored = (r,axis='characterSix') => {
 };
 
 test('production exposes the new version while preserving frozen ledger export',()=>{
-  assert.equal(production.VERSION,'character-abc-flat-v6-effective-output-weight');
+  assert.equal(production.VERSION,'character-four-v8-joint-six-mean-v1');
   assert.notEqual(production.VERSION,ledger.VERSION);
   const r=production.scoreCharacter(record([pool(0,10,[{at:10,character:'莱万汀'}])]));
   assert.equal(r.version,production.VERSION);axes.forEach(a=>scored(r,a));
 });
 
-test('complete history uses the candidate across all three axes',()=>{
+test('complete history keeps different settlement endpoints for UP and real gold',()=>{
   const input=record([pool(0,100,[{at:20,character:'莱万汀'},{at:100,character:'余烬'}])]);
-  const result=production.scoreCharacter(input),candidate=scoreCharacterFlatABC(input);
-  for(const axis of axes){
-    near(scored(result,axis),scored(candidate,axis));
-    assert.deepEqual(result.axes[axis].details.groups,candidate.axes[axis].details.groups);
-  }
-  assert.deepEqual(result.actual,candidate.actual);
-  assert.equal(result.actual.A.six,1);
-  assert.equal(result.actual.B.six,1);
+  const result=production.scoreCharacter(input);
+  axes.forEach(axis=>scored(result,axis));
+  assert.equal(result.axes.up.details.cost,10);
+  assert.equal(result.axes.characterSix.details.groups.debut[0].details.cost,90);
+  assert.equal(result.fourScores.views.mixed.events[0].settled,false);
+  assert.deepEqual([result.actual.pools[0].aDraws,result.actual.pools[0].bDraws],[20,80]);
+  assert.equal(result.axes.limited.details.metric,'catalog');
 });
 
 test('Minghe screenshot cycle carries 45 pity into 23 and 45, with five draws left',()=>{
@@ -64,7 +63,7 @@ test('Minghe screenshot cycle carries 45 pity into 23 and 45, with five draws le
   unscored(production.scoreCharacter(record([invalid])),'limited');
 });
 
-test('Xiaoke launch banner keeps a rush UP separate from an empty main pool',()=>{
+test('Xiaoke rush UP finishes the target and preserves main water',()=>{
   const index=BANNERS.indexOf('锻砧、行囊与蜜糖'),edit=require('./static/character-edit');
   assert.equal(index,13);
   assert.equal(LIMITED[index],'小刻');
@@ -73,8 +72,9 @@ test('Xiaoke launch banner keeps a rush UP separate from an empty main pool',()=
   assert.deepEqual(edit.candidates(banner),['小刻','明河','祀',...ledger.COMMON]);
   const result=production.scoreCharacter(record([banner],{initialPity:10}));
   for(const axis of [...axes,'five'])scored(result,axis);
-  assert.deepEqual(result.actual.A,{draws:30,paid:20,six:0,up:0,limited:0});
-  assert.deepEqual(result.actual.C,{draws:10,paid:0,six:1,up:1,limited:1});
+  assert.deepEqual([result.actual.main,result.actual.paid,result.actual.rushDraws],[30,20,10]);
+  assert.deepEqual([result.actual.six,result.actual.up,result.actual.pools[0].rushUp],[1,1,1]);
+  assert.equal(result.axes.up.details.projected,false);
   assert.equal(result.counts.endPity,40);
 });
 
@@ -91,40 +91,45 @@ test('forced120 is included in the actual six and limited counts',()=>{
     {at:70,character:'余烬'},{at:120,character:'莱万汀',forced:true},
   ])]));
   axes.forEach(a=>scored(r,a));
-  assert.deepEqual(r.actual.A,{draws:120,paid:110,six:2,up:1,limited:1});
-  for(const axis of axes)assert.deepEqual(r.axes[axis].details.groups.B,[]);
+  assert.deepEqual([r.actual.main,r.actual.paid,r.actual.six,r.actual.up],[120,110,2,1]);
+  assert.equal(r.actual.pools[0].bDraws,0);
+  assert.equal(r.fourScores.views.mixed.limited.details.creditCount,0);
 });
 
 test('unfinished main-only six tail contributes its draw budget without a fictitious hit',()=>{
   const r=production.scoreCharacter(record([pool(0,20)]));
   axes.forEach(a=>scored(r,a));
   near(r.axes.characterSix.score,50*.992**20);
-  assert.equal(r.coverage.unfinishedSixDraws,20);
-  assert.equal(r.actual.A.draws,20);
-  assert.equal(r.actual.A.six,0);
-  assert.equal(r.axes.up.details.groups.A[0].kind,'A-unfinished');
+  assert.equal(r.actual.main,20);
+  assert.equal(r.actual.six,0);
+  assert.equal(r.axes.up.details.projected,true);
+  assert.equal(r.fourScores.views.mixed.routes[0].cap,20);
 });
 
-test('untransferred tail remains pending and moves to the next known pool A',()=>{
+test('six counts the whole tail, UP and catalog defer the final tail until the next pool',()=>{
   const first=pool(0,30,[{at:10,character:'莱万汀'}]);
   const stop=production.scoreCharacter(record([pool(0,10,[{at:10,character:'莱万汀'}])]));
   const pending=production.scoreCharacter(record([first]));
-  assert.deepEqual(pending.actual.pending,[{from:'pool-0',draws:20,paid:20}]);
-  for(const axis of axes)near(scored(pending,axis),scored(stop,axis));
+  assert.equal(pending.axes.up.details.excludedDraws,20);
+  for(const axis of ['up','limited'])near(scored(pending,axis),scored(stop,axis));
+  assert.equal(pending.axes.characterSix.details.comparison.actual,20);
+  assert.equal(stop.axes.characterSix.details.comparison.actual,0);
+  assert.ok(scored(pending) < scored(stop));
   const next=production.scoreCharacter(record([first,pool(1,10,[{at:10,character:'洁尔佩塔'}])]));
-  assert.deepEqual(next.actual.transfers,[{from:'pool-0',to:'pool-1',draws:20,paid:20}]);
-  assert.deepEqual(next.actual.pending,[]);
-  assert.equal(next.actual.A.draws,40);
+  assert.equal(next.axes.up.details.excludedDraws,0);
+  assert.equal(next.actual.pools[1].opening,20);
+  assert.equal(next.actual.main,40);
 });
 
-test('only a used rush produces a C component',()=>{
+test('the rush is integrated at 30 and never produces a separate C weight',()=>{
   const unused=production.scoreCharacter(record([pool(0,30)]));
   const used=production.scoreCharacter(record([pool(0,30,[],{rushUsed:true,rushAt:30})]));
-  assert.deepEqual(unused.axes.characterSix.details.groups.C,[]);
-  const {A,C}=used.axes.characterSix.details.groups;
-  near(A[0].score,50*.992**30);near(C[0].score,50*.992**10);
-  near(scored(used),(A[0].score*A[0].weight+C[0].score*C[0].weight)/(A[0].weight+C[0].weight));
-  assert.deepEqual(used.actual.C,{draws:10,paid:0,six:0,up:0,limited:0});
+  assert.equal(unused.actual.rushDraws,0);
+  assert.equal(used.actual.rushDraws,10);
+  assert.equal(used.actual.six,0);
+  assert.equal(used.axes.characterSix.details.groups.C,undefined);
+  near(scored(used),50*.992**40);
+  near(scored(used,'up'),scored(unused,'up'));
 });
 
 test('rush six and UP use aggregate counts and never reset main120',()=>{
@@ -132,10 +137,10 @@ test('rush six and UP use aggregate counts and never reset main120',()=>{
     {at:70,character:'余烬'},{at:120,character:'莱万汀',forced:true},
   ],{rushUsed:true,rushAt:30,rush:[{character:'莱万汀'}]})]));
   axes.forEach(a=>scored(r,a));
-  assert.equal(r.actual.A.draws,120);
-  assert.equal(r.actual.A.up,1);
-  assert.deepEqual(r.actual.C,{draws:10,paid:0,six:1,up:1,limited:1});
-  assert.deepEqual(r.axes.up.details.groups.B,[]);
+  assert.deepEqual([r.actual.main,r.actual.six,r.actual.up,r.actual.pools[0].rushUp],[120,3,2,1]);
+  assert.equal(r.counts.forced,1);
+  assert.equal(r.actual.endPity,0);
+  near(scored(r,'up'),rank(reference({debut:[{goal:2,rush:[30],free:10}]},'up'),110));
 });
 
 test('same-rush repeated off NEW adds one New event for two limited hits',()=>{
@@ -143,8 +148,8 @@ test('same-rush repeated off NEW adds one New event for two limited hits',()=>{
     rushUsed:true,rushAt:30,rush:[{character:'伊冯'},{character:'伊冯'}],
   })]));
   scored(r,'limited');
-  assert.equal(r.actual.C.limited,2);
-  assert.equal(r.axes.limited.details.newAdjustment.observed,1);
+  assert.equal(r.fourScores.views.mixed.limited.details.creditCount,2);
+  assert.equal(r.axes.limited.details.creditCount,1);
 });
 
 test('main trigger hit settles before rush for NEW ownership',()=>{
@@ -152,9 +157,9 @@ test('main trigger hit settles before rush for NEW ownership',()=>{
     rushUsed:true,rushAt:30,rush:[{character:'伊冯'}],
   })]));
   scored(r,'limited');
-  assert.equal(r.actual.A.limited,1);
-  assert.equal(r.actual.C.limited,1);
-  assert.equal(r.axes.limited.details.newAdjustment.observed,1);
+  assert.deepEqual(r.fourScores.views.mixed.events.map(h=>[h.source,h.kNew,h.new]),
+    [['main',2,true],['rush',1,false]]);
+  assert.equal(r.axes.limited.details.creditCount,1);
 });
 
 test('a new banner resets120 while carrying incomplete ordinary six pity',()=>{
@@ -221,21 +226,21 @@ test('confirmed 240 tokens count toward B UP but add no six or limited hit',()=>
   const a=production.scoreCharacter(base),b=production.scoreCharacter(other);
   axes.forEach(axis=>scored(b,axis));
   assert.match(a.axes.up.details.flatABCFallbackReason,/信物/);
-  assert.equal(b.actual.byAxis.up.B.up,1);
-  assert.equal(b.actual.byAxis.up.B.draws,180);
-  assert.equal(b.axes.up.details.groups.B[0].details.pools[0].target,1);
-  for(const axis of ['characterSix','limited']){
-    assert.deepEqual(a.actual.byAxis[axis],b.actual.byAxis[axis]);
-    near(scored(a,axis),scored(b,axis));
-  }
+  assert.equal(b.actual.pools[0].bDraws,180);
+  assert.equal(b.actual.gifts,1);
+  assert.equal(b.actual.up,2);
+  assert.equal(b.axes.up.details.cost,230);
+  assert.equal(b.actual.six,4);
+  assert.equal(b.fourScores.views.mixed.limited.details.creditCount,0);
+  assert.equal(a.counts.six,b.counts.six);
 });
 
-test('unknown opening catalog preserves the base limited score without an invented New bonus',()=>{
+test('unknown opening catalog uses imported hits and explicitly warns about that scope',()=>{
   const input=record([pool(0,30,[{at:10,character:'伊冯'},{at:20,character:'莱万汀'}])],{initialOwned:null});
   const r=production.scoreCharacter(input);
-  near(scored(r,'limited'),r.axes.limited.details.baseScore);
-  assert.equal(r.axes.limited.details.newAdjustment.delta,0);
-  assert.match(r.axes.limited.details.newAdjustment.reason,/图鉴/);
+  assert.equal(r.axes.limited.details.creditCount,1);
+  assert.equal(r.fourScores.partial,true);
+  assert(r.warnings.includes('New 与溢出按当前已导入流水判定'));
 });
 
 test('five scorer and quota accounting are byte-equivalent to the frozen validation path',()=>{
@@ -265,7 +270,7 @@ test('UP waiting kernel accepts the public production comparison bound',()=>{
 });
 
 test('partial coverage with known opening is not itself a scoring conflict',()=>{
-  const full=record([pool(8,20,[{at:10,character:'诀'}])]);
+  const full=record([pool(8,20,[{at:10,character:'诀'}],{freeAllowance:10})]);
   const partial={...full,completeHistory:false,issues:[{
     code:'incomplete_history',severity:'error',axes:['characterSix','up','limited'],message:'old blanket gate',
   }]};

@@ -1,6 +1,7 @@
 'use strict';
 
 const {prepare} = require('./ledger');
+const {combine} = require('./output_weight');
 const {scoreFlatA, FlatALimit} = require('./flat_a');
 const {scoreFlatBMatched, FlatBLimit} = require('./flat_b');
 const {FlatBStopLimit} = require('./flat_b_stop');
@@ -8,7 +9,7 @@ const {scoreFlatNew} = require('./flat_new');
 const {replayLimitedPotential} = require('./flat_potential');
 const {convolveMany, distribution, midTail, rushCountCost} = require('../gacha_rating_app/character_result_math');
 
-const VERSION = 'character-abc-flat-v6-effective-output-weight';
+const VERSION = 'character-abc-flat-v6-m4-output-floor-v1';
 const OUTPUT = {characterSix: 'six', up: 'up', limited: 'limited'};
 const RUSH_RATE = {characterSix: .008, up: .004};
 const RUSH_SIZE = 10;
@@ -164,29 +165,6 @@ function rushPart(axis, rush, pools) {
     weight: rush.draws * rate, details: {method: 'fixed-rush-count-midrank', draws: rush.draws, observed, rate}}];
 }
 
-function combine(groups, {emptyReason = '没有可比较的抽卡投入', groupWeights, keepReferenceWeight = false} = {}) {
-  let weight = 0;
-  let total = 0;
-  let referenceWeight = 0;
-  for (const [zone, parts] of Object.entries(groups)) {
-    const zoneReferenceWeight = groupWeights ? sum(parts, 'weight') : 0;
-    const scale = zoneReferenceWeight > 0 ? groupWeights[zone] / zoneReferenceWeight : 1;
-    for (const part of parts) {
-      if (!Number.isFinite(part.score) || part.score < 0 || part.score > 100 ||
-          !Number.isFinite(part.weight) || part.weight < 0) throw new Error('候选分数或权重无效');
-      const partWeight = part.weight * scale;
-      weight += partWeight;
-      total += partWeight * part.score;
-      referenceWeight += part.weight;
-    }
-  }
-  return weight > 0
-    ? {status: 'scored', score: Math.max(0, Math.min(100, total / weight)),
-      details: {groups, weight: keepReferenceWeight ? referenceWeight : weight,
-        ...(groupWeights ? {groupWeights} : {})}}
-    : {status: 'unscored', score: null, reason: emptyReason};
-}
-
 function adjustLimited(base, prepared) {
   if (base.status !== 'scored') return base;
   const {status, score, expected, observed, below, equal, reason} = scoreFlatNew(prepared);
@@ -223,11 +201,10 @@ function scoreRecord(input, onlyB) {
       } else {
         const {A, B} = actual;
         const output = OUTPUT[axis];
-        const effective = {A: A[output], B: B[output], C: C[output]};
-        const groupWeights = Object.values(effective).some(count => count > 0) ? effective : undefined;
+        const outputs = {A: A[output], B: B[output], C: C[output]};
         const groups = {A: scoreFlatA(axis, a), B: scoreFlatBMatched(axis, b), C: rushPart(axis, C, pools)};
         // The six-star hover uses details.weight as the expected output.
-        axes[axis] = combine(groups, {groupWeights, keepReferenceWeight: axis === 'characterSix'});
+        axes[axis] = combine(groups, {outputs, keepReferenceWeight: axis === 'characterSix'});
       }
     } catch (error) {
       if (!(error instanceof FlatALimit) && !(error instanceof FlatBLimit) && !(error instanceof FlatBStopLimit)) throw error;
@@ -249,4 +226,4 @@ function scoreCharacterFlatB(input) {
   return scoreRecord(input, true);
 }
 
-module.exports = {VERSION, scoreCharacterFlatABC, scoreCharacterFlatB};
+module.exports = {VERSION, scoreCharacterFlatABC, scoreCharacterFlatB, combine, rushPart};

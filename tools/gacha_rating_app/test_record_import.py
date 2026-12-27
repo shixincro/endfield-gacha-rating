@@ -488,7 +488,7 @@ class RecordImportTests(unittest.TestCase):
         self.assertIsNone(session['ledger']['weapon'])
         self.assertEqual(len(session['documents'][0]['auxiliaryRecords']),1)
 
-    def test_reprint_and_celebration_pools_are_retained_outside_scoring(self):
+    def test_reprint_and_celebration_mix_only_at_score_time(self):
         session=convert(api([api_row(1,'莱万汀',6),
                              api_row(2,'伊冯',6,banner='绚丽异彩'),
                              api_row(3,'洁尔佩塔',6,banner='辉光庆典')]))
@@ -497,8 +497,18 @@ class RecordImportTests(unittest.TestCase):
         auxiliary=session['documents'][0]['auxiliaryRecords']
         self.assertEqual([a['scoreScope'] for a in auxiliary],['auxiliary-reprint','auxiliary-celebration'])
         self.assertEqual(len(session['documents'][0]['sourceRows']),3)
-        self.assertIn('已跳过2个复刻／庆典池',session['importSummary']['message'])
-        self.assertEqual(score_session_result(session['documents'],session['ledger'],{'enabled':False})['scoredAxes'],4)
+        self.assertIn('另有2个独立角色池',session['importSummary']['message'])
+        result = score_session_result(session['documents'],session['ledger'],{'enabled':False})
+        self.assertEqual(result['scoredAxes'], 4)
+        up = result['axes']['up']['details']
+        self.assertEqual([(line['kind'], line['observed']) for line in up['lines']],
+                         [('debut', 1), ('reprint', 1), ('celebration', 1)])
+        self.assertEqual(up['comparison']['actual'], 2)
+        self.assertEqual(result['character']['specialPools']['celebration']['actual']['owned'], [1, 0])
+        self.assertEqual(result['character']['actual']['up'], 1)
+        self.assertFalse(result['character']['fourScores']['assumedOrder'])
+        self.assertNotIn('specialPools',session['ledger']['character'])
+        self.assertEqual(len(result['planning']['pools']), 1)
 
     def test_explicit_reprint_and_celebration_types_override_reused_regular_names(self):
         for kind in ('rerun','reprint','celebration'):
@@ -510,12 +520,171 @@ class RecordImportTests(unittest.TestCase):
                 self.assertEqual(session['ledger']['character']['pools'][0]['total'],1)
                 self.assertTrue(session['documents'][0]['auxiliaryRecords'][0]['scoreScope'].startswith('auxiliary-'))
 
-    def test_reprint_and_celebration_only_file_can_be_archived_without_a_score(self):
+    def test_reprint_and_celebration_have_no_off_limited_credit(self):
         session=convert(api([api_row(1,'伊冯',6,banner='绚丽异彩'),api_row(2,'洁尔佩塔',6,banner='辉光庆典')]))
         self.assertEqual(session['ledger']['character']['pools'],[])
         result=score_session_result(session['documents'],session['ledger'],{'enabled':False})
+        self.assertEqual(result['scoredAxes'],3)
+        # Both independent target pulls finish on draw one only with p=.004².
+        self.assertAlmostEqual(result['axes']['up']['score'], 100 * (1 - .004**2 / 2))
+        self.assertEqual(result['axes']['characterSix']['details']['comparison']['actual'], 1)
+        self.assertGreater(result['axes']['characterSix']['score'], 99.99)
+        self.assertEqual(result['planning']['pools'], [])
+        self.assertEqual(result['axes']['limited']['score'], result['axes']['up']['score'])
+        self.assertEqual(result['axes']['limited']['details']['comparison']['adjustment'], 0)
+        self.assertIsNone(result['axes']['five']['score'])
+
+    def test_partial_independent_pools_still_archive_without_inventing_their_start(self):
+        session=convert(api([api_row(101,'伊冯',6,banner='绚丽异彩'),api_row(102,'洁尔佩塔',6,banner='辉光庆典')]))
+        self.assertEqual(len(session['documents'][0]['auxiliaryRecords']), 2)
+        result=score_session_result(session['documents'],session['ledger'],{'enabled':False})
         self.assertEqual(result['scoredAxes'],0)
         self.assertTrue(all(axis['score'] is None for axis in result['axes'].values()))
+        self.assertIn('起点',result['character']['specialPools']['reprint']['reason'])
+
+    def test_rerun_ownership_uses_source_sequence_inside_a_regular_banner(self):
+        # The rerun can precede the first pull, arrive between pulls, or
+        # arrive after a companion was already drawn on the regular line.
+        for pos, opening, before, is_new in [(0,1,1,False), (1,2,1,False), (2,2,2,True), (3,2,2,True)]:
+            with self.subTest(pos=pos):
+                rows = [api_row(1), api_row(2,'伊冯',6), api_row(3,'莱万汀',6)]
+                rows.insert(pos,api_row(4,'伊冯',6,banner='绚丽异彩'))
+                for index, row in enumerate(rows, 1):
+                    row.update(seqId=str(index),gachaTs=str(index))
+                session = convert(api(rows[::-1]))
+                saved = json.dumps(session,ensure_ascii=False)
+                result = score_session_result(session['documents'],session['ledger'],{'enabled':False})
+                self.assertEqual(json.dumps(session,ensure_ascii=False), saved)
+                four = result['character']['fourScores']
+                self.assertFalse(four['assumedOrder'])
+                self.assertEqual(four['lines']['debut']['rows'][0]['kNew'],opening)
+                for scope in ['mixed', 'debut']:
+                    event = four['views'][scope]['events'][0]
+                    self.assertEqual((event['kNew'],event['new']), (before,is_new))
+                    self.assertEqual(four['views'][scope]['catalog']['details']['creditCount'],int(is_new))
+                self.assertNotIn('mainSeq',session['ledger']['character']['pools'][0])
+
+    def test_global_identity_error_cannot_be_undone_by_switching_score_scope(self):
+        session = convert(api([api_row(1,'莱万汀',6),api_row(2,'伊冯',6,banner='绚丽异彩')]))
+        session['ledger']['issues'].append({'message':'身份待核对', 'axes':['limited'], 'severity':'error'})
+        result = score_session_result(session['documents'],session['ledger'],{'enabled':False})
+        for view in result['character']['fourScores']['views'].values():
+            self.assertIsNone(view['catalog']['score'])
+            self.assertIsNone(view['limited']['score'])
+            self.assertNotIn('offLimited',view)
+            self.assertNotIn('events',view)
+            self.assertIsNotNone(view['up']['score'])
+
+    def test_reopen_by_source_order_not_by_group_order(self):
+        rows = [api_row(i, banner='绚丽异彩') for i in range(1, 120)]
+        rows[69].update(charName='余烬', rarity=6)
+        rows += [api_row(i, banner='祖泉的新流') for i in range(120, 140)]
+        rows[-1].update(charName='汤汤', rarity=6)
+        rows.append(api_row(140, '伊冯', 6, banner='绚丽异彩'))
+        for separate in [False, True]:
+            if separate:
+                rows[-1].update(poolId='rerun2',poolName='绚丽异彩 #2')
+            session = convert(api(rows[::-1]))
+            before = json.dumps(session, ensure_ascii=False)
+            result = score_session_result(session['documents'], session['ledger'], {'enabled':False})
+            self.assertEqual(before, json.dumps(session, ensure_ascii=False))
+            a = result['character']['specialPools']['reprint']['actual']
+            self.assertEqual([v['opening'] for v in a['visits']], [0, 49, 0])
+            self.assertEqual((a['total'], a['up'], a['six'], a['forced']), (140,2,3,1))
+            self.assertTrue(a['series'][0]['inherited120'])
+            self.assertAlmostEqual(result['axes']['up']['score'],61.06593443446)
+            six = result['axes']['characterSix']
+            self.assertAlmostEqual(six['details']['comparison']['actual'], 140 / 3)
+            self.assertAlmostEqual(six['score'], 51.1155464568)
+            self.assertEqual(result['axes']['up']['score'],result['axes']['limited']['score'])
+
+    def test_three_rush_batches_and_240_gift_dont_create_extra_main_draws(self):
+        rows = [api_row(i, banner='绚丽异彩', kind='draw') for i in range(1, 271)]
+        for i in [30, 70, 110]:
+            for row in rows[i:i+10]:
+                row['isFree'] = True
+        for i, who in [(31,'余烬'), (32,'伊冯'), (90,'余烬'), (150,'伊冯'), (210,'余烬'), (250,'余烬')]:
+            rows[i-1].update(charName=who, rarity=6)
+        rows.append(api_row(271, '伊冯的信物', 6, banner='绚丽异彩', kind='gift_char_token'))
+        session = convert({'character':{'E_CharacterGachaPoolType_Rerun':rows}, 'weapon':{}})
+        result = score_session_result(session['documents'], session['ledger'], {'enabled':False})
+        a = result['character']['specialPools']['reprint']['actual']
+        self.assertEqual((a['total'],a['six'],a['up'],a['forced'],a['gifts'],a['water']), (240,4,2,1,1,20))
+        self.assertEqual(a['rush'], {'draws':30,'six':2,'up':1})
+        self.assertEqual(result['axes']['up']['details']['observed'],3)
+        six = result['axes']['characterSix']['details']
+        self.assertEqual(six['groupOutputs'], {'reprint': 6})
+        self.assertEqual(six['comparison']['actual'], 240 / 6)
+        self.assertEqual(a['series'][0]['rushUp'],1)
+
+    def test_standard_and_beginner_are_independent_even_when_their_names_are_the_same(self):
+        rows = [api_row(i, banner='角色寻访', poolId='standard') for i in range(1, 210)]
+        for i in [65,135,206]:
+            rows[i-1].update(charName='余烬', rarity=6)
+        rookie = [api_row(i,banner='角色寻访',poolId='rookie') for i in range(210,250)]
+        rookie[-1].update(charName='骏卫',rarity=6)
+        session = convert({'character':{'E_CharacterGachaPoolType_Standard': rows,
+                             'E_CharacterGachaPoolType_Beginner':rookie}, 'weapon':{}})
+        result = score_session_result(session['documents'], session['ledger'], {'enabled':False})
+        self.assertEqual(result['scoredAxes'], 1)
+        six = result['axes']['characterSix']['details']
+        self.assertEqual(six['groupOutputs'], {'standard': 3, 'beginner': 1})
+        self.assertEqual(six['comparison']['fixed'], 249)
+        self.assertEqual(six['comparison']['actual'], 249 / 4)
+        self.assertEqual(result['character']['specialPools']['standard']['actual']['water'], 3)
+        self.assertEqual(result['character']['specialPools']['beginner']['actual']['opening'], 0)
+
+    def test_rerun_is_present_in_preview_and_enabled_scenario_without_changing_facts(self):
+        from hypothesis import preview_hypothesis
+        rows = [api_row(i) for i in range(1, 51)]
+        rows[19].update(charName='艾尔黛拉', rarity=6)
+        rows += [api_row(i, banner='绚丽异彩') for i in range(51, 121)]
+        rows[-1].update(charName='伊冯', rarity=6)
+        session = convert(api(rows))
+        args = session['documents'], session['ledger']
+        before = json.dumps(session, ensure_ascii=False)
+        choices = {'100':'艾尔黛拉'}
+        preview = preview_hypothesis(*args, 'banner-0', 'first-up-120', choices=choices)
+        for enabled, key in [(False, 'before'), (True, 'after')]:
+            setting = {'enabled':enabled, 'poolId':'banner-0', 'mode':'first-up-120', 'choices':choices}
+            result = score_session_result(*args, setting)
+            for axis in ['characterSix','up']:
+                self.assertEqual(preview[key]['axes'][axis], result['axes'][axis])
+            self.assertEqual(result['axes']['characterSix']['details']['groupOutputs']['reprint'], 1)
+            self.assertEqual(result['axes']['up']['details']['lines'][-1]['main'],70)
+        self.assertEqual(before, json.dumps(session, ensure_ascii=False))
+
+    def test_declared_basic_pool_type_is_enough_without_inferring_from_forty(self):
+        for kind in ['standard','beginner']:
+            definitions = [{'id':'p','name':'角色寻访明细','type':kind}]
+            rows = [v3_row('p', i) for i in range(1, 41)]
+            rows[-1].update(name='余烬', rarity=6)
+            session = convert(v3(definitions, rows))
+            result = score_session_result(session['documents'],session['ledger'],{'enabled':False})
+            self.assertEqual(set(result['character']['specialPools']), {kind})
+            self.assertEqual(result['scoredAxes'], 1)
+
+    def test_missing_flags_after_unlock_or_inconsistent_source_require_review(self):
+        rows = [api_row(i,banner='绚丽异彩') for i in range(1, 32)]
+        del rows[-1]['isFree']
+        session = convert(api(rows))
+        args = session['documents'],session['ledger'],{'enabled':False}
+        result = score_session_result(*args)
+        self.assertIn('加急标记',result['character']['specialPools']['reprint']['reason'])
+        args[0][0]['auxiliaryRecords'][0]['sourceRowsDetailed'][0]['rarity'] = 6
+        result = score_session_result(*args)
+        self.assertIn('原始行',result['character']['specialPools']['reprint']['reason'])
+        self.assertEqual(result['scoredAxes'], 0)
+
+    def test_incomplete_rush_does_not_poison_regular_scores(self):
+        rows = [api_row(1,'莱万汀',6)]
+        rows += [api_row(i,banner='绚丽异彩') for i in range(2,32)]
+        rows.append(api_row(32,banner='绚丽异彩',isFree=True))
+        session = convert(api(rows))
+        result = score_session_result(session['documents'], session['ledger'], {'enabled':False})
+        self.assertEqual(result['scoredAxes'], 4)
+        self.assertIn('加急',result['character']['specialPools']['reprint']['reason'])
+        self.assertEqual([s['kind'] for s in result['axes']['up']['details']['lines']],['debut'])
 
     def test_ignored_pool_sequence_resets_do_not_block_regular_v3_records(self):
         definitions=[{'id':'main','name':'熔火灼痕','type':'limited'},
